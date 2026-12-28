@@ -3,12 +3,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.deps import SessionDep
-from app.errors import DatabaseUnavailableError
+from app.errors import DatabaseUnavailableError, error_responses
 
 router = APIRouter(tags=["health"])
 
 
-@router.get("/health")
+@router.get("/health", responses=error_responses(DatabaseUnavailableError))
 def health(session: SessionDep) -> dict[str, str]:
     try:
         session.execute(text("SELECT 1"))

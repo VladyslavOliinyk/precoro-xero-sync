@@ -10,11 +10,23 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import CONNECT_PATH
 
 logger = logging.getLogger(__name__)
+
+
+class ErrorBody(BaseModel):
+    code: str
+    message: str
+    # Messages (e.g. Xero's own) or objects (e.g. the location of an invalid field).
+    details: list[str | dict[str, Any]] = []
+
+
+class ErrorResponse(BaseModel):
+    error: ErrorBody
 
 
 class AppError(Exception):
@@ -116,10 +128,37 @@ class SendInProgressError(AppError):
 def error_response(
     status_code: int, code: str, message: str, details: list[Any] | None = None
 ) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content={"error": {"code": code, "message": message, "details": details or []}},
-    )
+    body = ErrorResponse(error=ErrorBody(code=code, message=message, details=details or []))
+    return JSONResponse(status_code=status_code, content=body.model_dump())
+
+
+# What any endpoint that calls Xero's API may answer.
+XERO_ERRORS: tuple[type[AppError], ...] = (
+    OAuthFailedError,
+    NotConnectedError,
+    XeroRejectedError,
+    XeroUnavailableError,
+    XeroRateLimitedError,
+)
+
+
+def error_responses(
+    *errors: type[AppError], validates_input: bool = False
+) -> dict[int | str, dict[str, Any]]:
+    """OpenAPI `responses` for an endpoint, built from the errors it raises.
+
+    Set `validates_input` for endpoints with parameters or a body: it also replaces FastAPI's
+    default 422 schema, which isn't what this API returns.
+    """
+    codes: dict[int, list[str]] = {}
+    for error in errors:
+        codes.setdefault(error.status_code, []).append(error.code)
+    if validates_input:
+        codes.setdefault(422, []).append("validation_error")
+    return {
+        status: {"model": ErrorResponse, "description": "Error codes: " + ", ".join(names)}
+        for status, names in sorted(codes.items())
+    }
 
 
 _HTTP_ERROR_CODES = {

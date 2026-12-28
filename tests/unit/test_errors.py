@@ -5,6 +5,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.errors import AppError, register_exception_handlers
+from app.main import create_app
+from tests.helpers import make_settings
 
 
 class _ConflictError(AppError):
@@ -67,3 +69,19 @@ def test_validation_error_lists_locations_without_echoing_input(client: TestClie
     assert error["code"] == "validation_error"
     assert error["details"][0]["location"] == ["path", "item_id"]
     assert "not-a-number" not in response.text
+
+
+def test_openapi_documents_our_error_format_instead_of_fastapis() -> None:
+    schema = create_app(make_settings()).openapi()
+
+    assert "HTTPValidationError" not in schema["components"]["schemas"]
+    errors = {
+        status: response
+        for status, response in schema["paths"]["/invoices/send"]["post"]["responses"].items()
+        if status != "200"
+    }
+    assert set(errors) == {"400", "409", "422", "500", "502", "503"}
+    for response in errors.values():
+        ref = response["content"]["application/json"]["schema"]["$ref"]
+        assert ref == "#/components/schemas/ErrorResponse"
+    assert "missing_mappings" in errors["422"]["description"]

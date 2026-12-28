@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from app.deps import SupplierServiceDep
+from app.errors import XERO_ERRORS, error_responses
 from app.schemas.suppliers import (
     ContactResponse,
     ContactsResponse,
@@ -15,7 +16,7 @@ from app.schemas.suppliers import (
 router = APIRouter(tags=["suppliers"])
 
 
-@router.get("/xero/contacts")
+@router.get("/xero/contacts", responses=error_responses(*XERO_ERRORS, validates_input=True))
 def list_contacts(
     service: SupplierServiceDep, page: Annotated[int, Query(ge=1)] = 1
 ) -> ContactsResponse:
@@ -36,13 +37,13 @@ def list_suppliers(service: SupplierServiceDep) -> list[SupplierResponse]:
     return [SupplierResponse.model_validate(supplier) for supplier in service.list_suppliers()]
 
 
-@router.post("/suppliers/import")
+@router.post("/suppliers/import", responses=error_responses(*XERO_ERRORS, validates_input=True))
 def import_suppliers(
     body: ImportSuppliersRequest, service: SupplierServiceDep
 ) -> ImportSuppliersResponse:
     return ImportSuppliersResponse.model_validate(service.import_contacts(body.contact_ids))
 
 
-@router.post("/suppliers/refresh")
+@router.post("/suppliers/refresh", responses=error_responses(*XERO_ERRORS))
 def refresh_suppliers(service: SupplierServiceDep) -> RefreshSuppliersResponse:
     return RefreshSuppliersResponse.model_validate(service.refresh())

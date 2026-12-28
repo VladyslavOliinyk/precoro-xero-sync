@@ -4,7 +4,12 @@ from fastapi import APIRouter, Cookie, Response
 from fastapi.responses import RedirectResponse
 
 from app.deps import ConnectionServiceDep, SettingsDep
-from app.errors import OAuthFailedError
+from app.errors import (
+    InvalidOAuthStateError,
+    OAuthFailedError,
+    XeroUnavailableError,
+    error_responses,
+)
 from app.schemas.connection import ConnectionResponse
 from app.services.connection_service import STATE_TTL
 
@@ -13,7 +18,7 @@ router = APIRouter(prefix="/auth", tags=["connection"])
 STATE_COOKIE = "xero_oauth_state"
 
 
-@router.get("/connect")
+@router.get("/connect", status_code=302, response_class=RedirectResponse)
 def connect(service: ConnectionServiceDep, settings: SettingsDep) -> RedirectResponse:
     state, url = service.start()
     response = RedirectResponse(url, status_code=302)
@@ -30,7 +35,12 @@ def connect(service: ConnectionServiceDep, settings: SettingsDep) -> RedirectRes
     return response
 
 
-@router.get("/callback")
+@router.get(
+    "/callback",
+    responses=error_responses(
+        InvalidOAuthStateError, OAuthFailedError, XeroUnavailableError, validates_input=True
+    ),
+)
 def callback(
     service: ConnectionServiceDep,
     response: Response,

@@ -128,6 +128,6 @@ def _choose_tenant(tenants: list[XeroTenant], tokens: TokenResponse) -> XeroTena
         raise OAuthFailedError(
             "Several Xero organisations are connected and it is unclear which one to use. "
             "Disconnect the extra ones in Xero (Settings > Connected apps) and connect again",
-            details=[t.tenant_name for t in candidates],
+            details=[t.tenant_name or str(t.tenant_id) for t in candidates],
         )
     return candidates[0]

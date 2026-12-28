@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from app.api import accounts, auth, connection, health, invoices, suppliers
 from app.config import Settings
 from app.db import create_db_engine, create_session_factory
-from app.errors import register_exception_handlers
+from app.errors import AppError, error_responses, register_exception_handlers
 from app.security import TokenCipher
 
 
@@ -32,7 +32,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         http.close()
         engine.dispose()
 
-    app = FastAPI(title="Precoro ↔ Xero sync", lifespan=lifespan)
+    app = FastAPI(
+        title="Precoro ↔ Xero sync",
+        lifespan=lifespan,
+        responses=error_responses(AppError),  # 500, possible everywhere
+    )
     app.state.settings = settings
     app.state.session_factory = create_session_factory(engine)
     app.state.http = http
