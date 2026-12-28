@@ -2,9 +2,13 @@
 
 import base64
 import json
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr
+
+# Xero sends missing text both as null and as "".
+OptionalText = Annotated[str | None, BeforeValidator(lambda value: value or None)]
 
 
 class TokenResponse(BaseModel):
@@ -38,3 +42,28 @@ class XeroTenant(BaseModel):
     tenant_id: UUID = Field(alias="tenantId")
     tenant_type: str = Field(alias="tenantType")
     tenant_name: str | None = Field(alias="tenantName")
+
+
+class XeroContact(BaseModel):
+    contact_id: UUID = Field(alias="ContactID")
+    name: str = Field(alias="Name")
+    email: OptionalText = Field(alias="EmailAddress", default=None)
+    tax_number: OptionalText = Field(alias="TaxNumber", default=None)
+    currency: OptionalText = Field(alias="DefaultCurrency", default=None)
+    status: str = Field(alias="ContactStatus")
+    is_supplier: bool = Field(alias="IsSupplier", default=False)
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == "ACTIVE"
+
+
+class Pagination(BaseModel):
+    page: int
+    page_count: int = Field(alias="pageCount")
+    item_count: int = Field(alias="itemCount")
+
+
+class ContactsPage(BaseModel):
+    contacts: list[XeroContact] = Field(alias="Contacts")
+    pagination: Pagination

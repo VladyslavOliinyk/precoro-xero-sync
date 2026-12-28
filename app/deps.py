@@ -14,11 +14,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.clock import Clock, SystemClock
 from app.config import Settings
+from app.integrations.xero.accounting import XeroAccounting
 from app.integrations.xero.client import XeroClient
 from app.integrations.xero.oauth import XeroOAuthClient
 from app.integrations.xero.token_store import TokenStore
 from app.security import TokenCipher
 from app.services.connection_service import ConnectionService
+from app.services.supplier_service import SupplierService
 
 
 def get_settings(request: Request) -> Settings:
@@ -89,22 +91,23 @@ def get_sleep() -> Callable[[float], None]:
     return time.sleep
 
 
-def get_xero_client(
+def get_xero(
     settings: SettingsDep,
     http: HttpClientDep,
     tokens: TokenStoreDep,
     sleep: Annotated[Callable[[float], None], Depends(get_sleep)],
-) -> XeroClient:
-    return XeroClient(
+) -> XeroAccounting:
+    client = XeroClient(
         http,
         tokens,
         max_retries=settings.xero_max_retries,
         max_retry_wait=settings.xero_max_retry_wait_seconds,
         sleep=sleep,
     )
+    return XeroAccounting(client)
 
 
-XeroClientDep = Annotated[XeroClient, Depends(get_xero_client)]
+XeroDep = Annotated[XeroAccounting, Depends(get_xero)]
 
 
 def get_connection_service(
@@ -118,3 +121,10 @@ def get_connection_service(
 
 
 ConnectionServiceDep = Annotated[ConnectionService, Depends(get_connection_service)]
+
+
+def get_supplier_service(session: SessionDep, xero: XeroDep) -> SupplierService:
+    return SupplierService(session, xero)
+
+
+SupplierServiceDep = Annotated[SupplierService, Depends(get_supplier_service)]

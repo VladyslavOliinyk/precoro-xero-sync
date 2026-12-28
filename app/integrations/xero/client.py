@@ -6,6 +6,7 @@ import random
 from collections.abc import Callable, Mapping
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 import httpx
 
@@ -38,6 +39,10 @@ class XeroClient:
         self._max_retries = max_retries
         self._max_retry_wait = max_retry_wait
         self._sleep = sleep
+
+    @property
+    def tenant_id(self) -> UUID:
+        return self._tokens.get().tenant_id
 
     def get(self, path: str, params: Mapping[str, str | int] | None = None) -> dict[str, Any]:
         return self._request("GET", path, params=params)
