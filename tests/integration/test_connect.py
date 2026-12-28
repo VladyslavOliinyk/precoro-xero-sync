@@ -17,7 +17,12 @@ from app.integrations.xero.oauth import CONNECTIONS_URL, SCOPES, TOKEN_URL
 from app.models import XeroConnection
 from tests.helpers import FakeClock
 
-DISCONNECTED = {"status": "disconnected", "organisation": None, "connect_url": "/auth/connect"}
+DISCONNECTED = {
+    "status": "disconnected",
+    "organisation": None,
+    "connect_url": "/auth/connect",
+    "warning": None,
+}
 
 
 def _access_token(auth_event_id: str) -> str:

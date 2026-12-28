@@ -48,3 +48,9 @@ class XeroConnection(Base, TimestampMixin):
     refresh_token_enc: Mapped[str | None] = mapped_column(Text)
     access_expires_at: Mapped[datetime | None]
     status: Mapped[ConnectionStatus] = mapped_column(db_enum(ConnectionStatus, "connection_status"))
+
+    def disconnect(self) -> None:
+        self.status = ConnectionStatus.DISCONNECTED
+        self.access_token_enc = None
+        self.refresh_token_enc = None
+        self.access_expires_at = None

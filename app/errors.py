@@ -12,6 +12,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.config import CONNECT_PATH
+
 logger = logging.getLogger(__name__)
 
 
@@ -44,6 +46,21 @@ class InvalidOAuthStateError(AppError):
 class OAuthFailedError(AppError):
     status_code = 400
     code = "oauth_failed"
+
+
+class RefreshTokenRejectedError(OAuthFailedError):
+    """Xero no longer accepts the refresh token: only the user can restore access."""
+
+
+class NotConnectedError(AppError):
+    status_code = 409
+    code = "not_connected"
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"The app is not connected to Xero, connect at {CONNECT_PATH}",
+            details=[{"connect_url": CONNECT_PATH}],
+        )
 
 
 class XeroUnavailableError(AppError):

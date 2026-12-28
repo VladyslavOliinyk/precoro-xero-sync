@@ -9,13 +9,14 @@ from typing import Annotated
 
 import httpx
 from fastapi import Depends, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.clock import Clock, SystemClock
 from app.config import Settings
 from app.integrations.xero.oauth import XeroOAuthClient
 from app.security import TokenCipher
 from app.services.connection_service import ConnectionService
+from app.services.token_store import TokenStore
 
 
 def get_settings(request: Request) -> Settings:
@@ -23,9 +24,17 @@ def get_settings(request: Request) -> Settings:
     return settings
 
 
-def get_session(request: Request) -> Iterator[Session]:
+def get_session_factory(request: Request) -> sessionmaker[Session]:
+    factory: sessionmaker[Session] = request.app.state.session_factory
+    return factory
+
+
+SessionFactoryDep = Annotated[sessionmaker[Session], Depends(get_session_factory)]
+
+
+def get_session(session_factory: SessionFactoryDep) -> Iterator[Session]:
     # Services own transactions (explicit commit); closing rolls back anything left open.
-    with request.app.state.session_factory() as session:
+    with session_factory() as session:
         yield session
 
 
@@ -62,10 +71,26 @@ def get_oauth_client(settings: SettingsDep, http: HttpClientDep) -> XeroOAuthCli
 OAuthClientDep = Annotated[XeroOAuthClient, Depends(get_oauth_client)]
 
 
+def get_token_store(
+    session_factory: SessionFactoryDep,
+    oauth: OAuthClientDep,
+    cipher: TokenCipherDep,
+    clock: ClockDep,
+) -> TokenStore:
+    return TokenStore(session_factory, oauth, cipher, clock)
+
+
+TokenStoreDep = Annotated[TokenStore, Depends(get_token_store)]
+
+
 def get_connection_service(
-    session: SessionDep, oauth: OAuthClientDep, cipher: TokenCipherDep, clock: ClockDep
+    session: SessionDep,
+    oauth: OAuthClientDep,
+    tokens: TokenStoreDep,
+    cipher: TokenCipherDep,
+    clock: ClockDep,
 ) -> ConnectionService:
-    return ConnectionService(session, oauth, cipher, clock)
+    return ConnectionService(session, oauth, tokens, cipher, clock)
 
 
 ConnectionServiceDep = Annotated[ConnectionService, Depends(get_connection_service)]

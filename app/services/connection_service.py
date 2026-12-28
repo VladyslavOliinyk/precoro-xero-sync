@@ -4,25 +4,37 @@ from datetime import timedelta
 from sqlalchemy.orm import Session
 
 from app.clock import Clock
-from app.errors import InvalidOAuthStateError, OAuthFailedError
+from app.errors import (
+    AppError,
+    InvalidOAuthStateError,
+    NotConnectedError,
+    OAuthFailedError,
+)
 from app.integrations.xero.oauth import XeroOAuthClient
 from app.integrations.xero.schemas import TokenResponse, XeroTenant
 from app.models import SINGLETON_CONNECTION_ID, ConnectionStatus, XeroConnection
 from app.repositories.connection_repository import ConnectionRepository
 from app.security import TokenCipher
+from app.services.token_store import TokenStore
 
 STATE_TTL = timedelta(minutes=10)
 
 
 class ConnectionService:
-    """Connects the app to one Xero organisation."""
+    """Connects the app to one Xero organisation and disconnects it."""
 
     def __init__(
-        self, session: Session, oauth: XeroOAuthClient, cipher: TokenCipher, clock: Clock
+        self,
+        session: Session,
+        oauth: XeroOAuthClient,
+        tokens: TokenStore,
+        cipher: TokenCipher,
+        clock: Clock,
     ) -> None:
         self._session = session
         self._connections = ConnectionRepository(session)
         self._oauth = oauth
+        self._tokens = tokens
         self._cipher = cipher
         self._clock = clock
 
@@ -71,6 +83,32 @@ class ConnectionService:
         )
         self._session.commit()
         return connection
+
+    def disconnect(self) -> str | None:
+        """Remove the connection in Xero, then erase the tokens here.
+
+        The user's wish wins: if Xero can't be reached, the app still forgets the tokens,
+        and the returned warning says what is left to do in Xero.
+        """
+        connection = self._connections.get()
+        if connection is None:
+            return None
+        warning = None
+        try:
+            access = self._tokens.get()
+            self._oauth.delete_connection(connection.connection_id, access.token)
+        except NotConnectedError:
+            return None  # disconnected already, or Xero has just rejected the tokens
+        except AppError as exc:
+            warning = (
+                f"Disconnected here, but not in Xero: {exc.message}. "
+                "Remove the app in Xero: Settings > Connected apps"
+            )
+        connection = self._connections.get_for_update()
+        if connection is not None:
+            connection.disconnect()
+        self._session.commit()
+        return warning
 
 
 def _choose_tenant(tenants: list[XeroTenant], tokens: TokenResponse) -> XeroTenant:

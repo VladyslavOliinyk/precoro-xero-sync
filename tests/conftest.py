@@ -1,4 +1,6 @@
 from collections.abc import Iterator
+from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from alembic import command
@@ -10,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings
 from app.deps import get_clock
 from app.main import create_app
+from app.models import ConnectionStatus, XeroConnection
 from tests.helpers import FakeClock, alembic_config, make_settings
 
 
@@ -71,3 +74,21 @@ def app(settings: Settings, connection: Connection, clock: FakeClock) -> FastAPI
 def client(app: FastAPI) -> Iterator[TestClient]:
     with TestClient(app, follow_redirects=False) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def connected(app: FastAPI, session: Session, clock: FakeClock) -> XeroConnection:
+    """The app connected to Xero a moment ago, with tokens "access-1" and "refresh-1"."""
+    cipher = app.state.token_cipher
+    connection = XeroConnection(
+        tenant_id=uuid4(),
+        tenant_name="Demo Company (US)",
+        connection_id=uuid4(),
+        access_token_enc=cipher.encrypt("access-1"),
+        refresh_token_enc=cipher.encrypt("refresh-1"),
+        access_expires_at=clock.now() + timedelta(minutes=30),
+        status=ConnectionStatus.CONNECTED,
+    )
+    session.add(connection)
+    session.commit()
+    return connection

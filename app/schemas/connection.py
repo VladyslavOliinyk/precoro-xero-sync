@@ -2,9 +2,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.config import CONNECT_PATH
 from app.models import ConnectionStatus, XeroConnection
-
-CONNECT_PATH = "/auth/connect"
 
 
 class Organisation(BaseModel):
@@ -17,6 +16,7 @@ class ConnectionResponse(BaseModel):
     # Kept after a disconnect, so the user sees which organisation to connect again.
     organisation: Organisation | None = None
     connect_url: str | None = None
+    warning: str | None = None
 
     @classmethod
     def from_model(cls, connection: XeroConnection | None) -> "ConnectionResponse":

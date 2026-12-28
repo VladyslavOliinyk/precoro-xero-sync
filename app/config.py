@@ -1,6 +1,9 @@
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Where the user starts (or restarts) the connection to Xero.
+CONNECT_PATH = "/auth/connect"
+
 
 class Settings(BaseSettings):
     """Application configuration, read from environment variables or `.env`.

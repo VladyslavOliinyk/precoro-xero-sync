@@ -28,6 +28,12 @@ class ConnectionRepository:
     def get(self) -> XeroConnection | None:
         return self._session.get(XeroConnection, SINGLETON_CONNECTION_ID)
 
+    def get_for_update(self) -> XeroConnection | None:
+        """Lock the row until the transaction ends and read its latest committed state."""
+        return self._session.get(
+            XeroConnection, SINGLETON_CONNECTION_ID, with_for_update=True, populate_existing=True
+        )
+
     def save(self, connection: XeroConnection) -> XeroConnection:
         """Insert the connection, or overwrite the existing row."""
         return self._session.merge(connection)
