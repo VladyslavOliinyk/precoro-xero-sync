@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.deps import get_clock
+from app.integrations.xero.oauth import XeroOAuthClient
+from app.integrations.xero.token_store import TokenStore
 from app.main import create_app
 from app.models import ConnectionStatus, XeroConnection
 from tests.helpers import FakeClock, alembic_config, make_settings
@@ -92,3 +94,9 @@ def connected(app: FastAPI, session: Session, clock: FakeClock) -> XeroConnectio
     session.add(connection)
     session.commit()
     return connection
+
+
+@pytest.fixture
+def tokens(app: FastAPI, client: TestClient, settings: Settings, clock: FakeClock) -> TokenStore:
+    oauth = XeroOAuthClient(app.state.http, "id", "secret", settings.xero_redirect_uri)
+    return TokenStore(app.state.session_factory, oauth, app.state.token_cipher, clock)

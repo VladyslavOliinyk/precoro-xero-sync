@@ -20,6 +20,10 @@ class Settings(BaseSettings):
 
     xero_connect_timeout_seconds: float = 5
     xero_read_timeout_seconds: float = 30
+    xero_max_retries: int = 3
+    # Longest pause Xero may ask for (429) before the request fails instead of waiting.
+    # Retries of a create must also fit into the 6 minutes Xero remembers an Idempotency-Key.
+    xero_max_retry_wait_seconds: float = 60
 
     database_url: str
     database_connect_timeout_seconds: int = 5

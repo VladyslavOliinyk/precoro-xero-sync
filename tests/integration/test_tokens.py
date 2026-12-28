@@ -6,21 +6,13 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 import respx
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.config import Settings
 from app.errors import NotConnectedError, OAuthFailedError, XeroUnavailableError
-from app.integrations.xero.oauth import CONNECTIONS_URL, TOKEN_URL, XeroOAuthClient
+from app.integrations.xero.oauth import CONNECTIONS_URL, TOKEN_URL
+from app.integrations.xero.token_store import TokenStore
 from app.models import XeroConnection
-from app.services.token_store import TokenStore
 from tests.helpers import FakeClock
-
-
-@pytest.fixture
-def tokens(app: FastAPI, client: TestClient, settings: Settings, clock: FakeClock) -> TokenStore:
-    oauth = XeroOAuthClient(app.state.http, "id", "secret", settings.xero_redirect_uri)
-    return TokenStore(app.state.session_factory, oauth, app.state.token_cipher, clock)
 
 
 def _token_pair(number: int) -> httpx.Response:

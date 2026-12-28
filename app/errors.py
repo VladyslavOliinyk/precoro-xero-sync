@@ -68,6 +68,29 @@ class XeroUnavailableError(AppError):
     code = "xero_unavailable"
 
 
+class XeroRateLimitedError(AppError):
+    status_code = 503
+    code = "xero_rate_limited"
+
+    def __init__(self, retry_after: float, limit: str | None) -> None:
+        super().__init__(
+            f"Xero's {limit or 'request'} limit is used up, try again in {retry_after:.0f} s",
+            details=[{"limit": limit, "retry_after_seconds": round(retry_after)}],
+        )
+
+
+class XeroRejectedError(AppError):
+    """Xero refused the data; `details` are Xero's own messages."""
+
+    status_code = 422
+    code = "xero_rejected"
+
+    def __init__(self, messages: list[str], response_body: dict[str, Any]) -> None:
+        super().__init__("Xero refused the request", details=messages)
+        self.messages = messages
+        self.response_body = response_body
+
+
 def error_response(
     status_code: int, code: str, message: str, details: list[Any] | None = None
 ) -> JSONResponse:

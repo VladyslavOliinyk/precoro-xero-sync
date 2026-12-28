@@ -4,7 +4,8 @@ Shared objects (settings, session factory) live on `app.state`, created in `crea
 so there are no module-level globals and tests can build an app with their own settings.
 """
 
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from typing import Annotated
 
 import httpx
@@ -13,10 +14,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.clock import Clock, SystemClock
 from app.config import Settings
+from app.integrations.xero.client import XeroClient
 from app.integrations.xero.oauth import XeroOAuthClient
+from app.integrations.xero.token_store import TokenStore
 from app.security import TokenCipher
 from app.services.connection_service import ConnectionService
-from app.services.token_store import TokenStore
 
 
 def get_settings(request: Request) -> Settings:
@@ -81,6 +83,28 @@ def get_token_store(
 
 
 TokenStoreDep = Annotated[TokenStore, Depends(get_token_store)]
+
+
+def get_sleep() -> Callable[[float], None]:
+    return time.sleep
+
+
+def get_xero_client(
+    settings: SettingsDep,
+    http: HttpClientDep,
+    tokens: TokenStoreDep,
+    sleep: Annotated[Callable[[float], None], Depends(get_sleep)],
+) -> XeroClient:
+    return XeroClient(
+        http,
+        tokens,
+        max_retries=settings.xero_max_retries,
+        max_retry_wait=settings.xero_max_retry_wait_seconds,
+        sleep=sleep,
+    )
+
+
+XeroClientDep = Annotated[XeroClient, Depends(get_xero_client)]
 
 
 def get_connection_service(

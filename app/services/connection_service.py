@@ -12,10 +12,10 @@ from app.errors import (
 )
 from app.integrations.xero.oauth import XeroOAuthClient
 from app.integrations.xero.schemas import TokenResponse, XeroTenant
+from app.integrations.xero.token_store import TokenStore
 from app.models import SINGLETON_CONNECTION_ID, ConnectionStatus, XeroConnection
 from app.repositories.connection_repository import ConnectionRepository
 from app.security import TokenCipher
-from app.services.token_store import TokenStore
 
 STATE_TTL = timedelta(minutes=10)
 

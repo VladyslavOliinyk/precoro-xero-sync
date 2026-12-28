@@ -52,6 +52,19 @@ class TokenStore:
         """Replace a token Xero answered 401 to, although it looked valid."""
         return self._refresh(rejected_token)
 
+    def disconnect(self, rejected_token: str) -> None:
+        """Forget the tokens after Xero has withdrawn access to the organisation."""
+        with self._session_factory() as session:
+            connection = ConnectionRepository(session).get_for_update()
+            # Skip if the user has reconnected meanwhile: the new token is not the rejected one.
+            if (
+                connection is not None
+                and connection.access_token_enc is not None
+                and self._cipher.decrypt(connection.access_token_enc) == rejected_token
+            ):
+                connection.disconnect()
+                session.commit()
+
     def _refresh(self, rejected_token: str | None) -> XeroAccess:
         with self._session_factory() as session:
             # The lock lets one request refresh; the others wait here and find the new token.
