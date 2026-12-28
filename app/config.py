@@ -12,7 +12,8 @@ class Settings(BaseSettings):
     never reveals them. Call `.get_secret_value()` only where the raw value is needed.
     """
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # hide_input_in_errors: otherwise the error about one missing setting prints the others.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     xero_client_id: str
     xero_client_secret: SecretStr

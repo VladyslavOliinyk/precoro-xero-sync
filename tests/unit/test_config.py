@@ -18,11 +18,13 @@ def test_secrets_are_masked_in_repr() -> None:
 def test_missing_required_setting_fails_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("XERO_CLIENT_SECRET", raising=False)
 
-    with pytest.raises(ValidationError, match="xero_client_secret"):
+    with pytest.raises(ValidationError, match="xero_client_secret") as error:
         Settings(
             _env_file=None,
             xero_client_id="id",
             xero_redirect_uri="http://localhost:8000/auth/callback",
             database_url="postgresql+psycopg://localhost/db",
-            token_encryption_key="key",
+            token_encryption_key="key-value",
         )
+
+    assert "key-value" not in str(error.value)
