@@ -92,9 +92,7 @@ class XeroClient:
                 status = response.status_code
                 _log_response(method, path, response)
                 if status < 400:
-                    # Decimal, not float: amounts must stay exact.
-                    result: dict[str, Any] = json.loads(response.text, parse_float=Decimal)
-                    return result
+                    return _parse(response)
                 if status == 401 and not refreshed:
                     refreshed = True
                     self._tokens.refresh(access.token)
@@ -146,6 +144,15 @@ def _headers(access: XeroAccess, idempotency_key: str | None) -> dict[str, str]:
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
     return headers
+
+
+def _parse(response: httpx.Response) -> dict[str, Any]:
+    try:
+        # Decimal, not float: amounts must stay exact.
+        body: dict[str, Any] = json.loads(response.text, parse_float=Decimal)
+    except ValueError as exc:
+        raise XeroUnavailableError("Xero sent an unreadable answer, try again later") from exc
+    return body
 
 
 def _backoff(retries: int) -> float:

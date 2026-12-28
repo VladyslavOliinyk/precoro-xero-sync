@@ -13,7 +13,8 @@ if config.config_file_name is not None:
 
 # Tests set sqlalchemy.url programmatically (test database); otherwise use the app's DATABASE_URL.
 if not config.get_main_option("sqlalchemy.url"):
-    config.set_main_option("sqlalchemy.url", Settings().database_url)
+    # ConfigParser treats "%" as interpolation, so escape it (URL-encoded passwords have it).
+    config.set_main_option("sqlalchemy.url", Settings().database_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

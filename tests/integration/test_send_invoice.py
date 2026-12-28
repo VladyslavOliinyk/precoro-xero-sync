@@ -8,6 +8,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import respx
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
@@ -108,6 +109,8 @@ def test_valid_invoice_becomes_an_approved_bill_linked_to_it(
     query = search.calls.last.request.url.params
     assert query["where"] == 'Type=="ACCPAY" AND InvoiceNumber=="PD-88213"'
     assert query["Statuses"] == "DRAFT,SUBMITTED,AUTHORISED,PAID"
+    assert query["ContactIDs"] == str(supplier.xero_contact_id)
+    assert create.calls.last.request.url.params["unitdp"] == "4"  # else prices are rounded to 2
 
     (attempt,) = _attempts(session)
     assert create.calls.last.request.headers["Idempotency-Key"] == str(attempt.id)
@@ -277,3 +280,136 @@ def test_send_after_a_disconnect_says_the_app_is_not_connected(
     assert response.json()["error"]["code"] == "not_connected"
     (attempt,) = _attempts(session)
     assert (attempt.action, attempt.outcome) == (AttemptAction.CREATE, AttemptOutcome.FAILED)
+
+
+@pytest.mark.parametrize("corrected", ["number", "supplier"])
+def test_invoice_corrected_after_an_unknown_result_is_not_doubled(
+    client: TestClient,
+    session: Session,
+    invoice: dict[str, Any],
+    supplier: Supplier,
+    respx_mock: respx.MockRouter,
+    corrected: str,
+) -> None:
+    # Xero has the bill under the old number and supplier, but answered with an error.
+    bill_id = str(uuid4())
+    old_contact = str(supplier.xero_contact_id)
+
+    def search(request: httpx.Request) -> httpx.Response:
+        query = request.url.params
+        created = save.call_count > 0
+        matches = '"PD-88213"' in query["where"] and query["ContactIDs"] == old_contact
+        return httpx.Response(
+            200, json={"Invoices": [_bill(bill_id)] if created and matches else []}
+        )
+
+    respx_mock.get(INVOICES_URL).mock(side_effect=search)
+    save = respx_mock.post(INVOICES_URL).respond(500)
+    client.post("/invoices/send", json=invoice)
+
+    if corrected == "number":
+        invoice["invoice_number"] = "PD-88214"
+    else:
+        other = Supplier(tenant_id=supplier.tenant_id, xero_contact_id=uuid4(), name="Other")
+        session.add(other)
+        session.commit()
+        invoice["supplier_id"] = other.id
+    save.mock(return_value=_saved(bill_id))
+    body = client.post("/invoices/send", json=invoice).json()
+
+    assert (body["action"], body["xero_invoice_id"]) == ("update", bill_id)
+    assert _sent_body(save)["InvoiceID"] == bill_id
+
+
+def test_invoice_stays_locked_while_xero_is_working(
+    client: TestClient, engine: Engine, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    lock_was_free = []
+
+    def save(_: httpx.Request) -> httpx.Response:
+        with engine.connect() as other_request:
+            lock = select(func.pg_try_advisory_xact_lock(INVOICE_ID))
+            lock_was_free.append(other_request.scalar(lock))
+        return _saved(str(uuid4()))
+
+    respx_mock.get(INVOICES_URL).respond(json=NO_BILLS)
+    respx_mock.post(INVOICES_URL).mock(side_effect=save)
+
+    assert client.post("/invoices/send", json=invoice).status_code == 200
+    assert lock_was_free == [False]
+
+
+def test_sends_above_the_limit_are_refused_at_once(
+    app: FastAPI, client: TestClient, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    limit = app.state.settings.max_concurrent_sends
+    sends_in_progress = [app.state.lock_engine.connect() for _ in range(limit)]
+    try:
+        response = client.post("/invoices/send", json=invoice)
+    finally:
+        for connection in sends_in_progress:
+            connection.close()
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "too_many_sends"
+
+
+@pytest.mark.parametrize("answer", ["<html>not JSON</html>", '{"unexpected": true}'])
+def test_unexpected_answer_is_recorded_as_a_failure(
+    app: FastAPI,
+    session: Session,
+    invoice: dict[str, Any],
+    respx_mock: respx.MockRouter,
+    answer: str,
+) -> None:
+    respx_mock.get(INVOICES_URL).respond(json=NO_BILLS)
+    respx_mock.post(INVOICES_URL).respond(200, text=answer)
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert client.post("/invoices/send", json=invoice).status_code >= 500
+
+    assert _integration(session).status is IntegrationStatus.FAILED
+    assert "may have been saved" in _attempts(session)[0].messages[-1]
+
+
+def test_send_before_the_first_connection_is_recorded(client: TestClient, session: Session) -> None:
+    item = {"id": 1, "name": "Chair", "quantity": "1", "price": "10"}
+    invoice = {
+        "entity_type": "invoice",
+        "id": INVOICE_ID,
+        "idn": "INV-1",
+        "supplier_id": 1,
+        "currency": "USD",
+        "issue_date": "2026-12-01",
+        "due_date": "2026-12-31",
+        "sum": "10",
+        "items": [item],
+    }
+
+    assert client.post("/invoices/send", json=invoice).status_code == 409
+
+    assert _integration(session).status is IntegrationStatus.FAILED
+    assert "not connected" in _attempts(session)[0].messages[0]
+
+
+def test_bill_in_another_organisation_is_not_touched(
+    client: TestClient,
+    session: Session,
+    connected: XeroConnection,
+    invoice: dict[str, Any],
+    respx_mock: respx.MockRouter,
+) -> None:
+    session.add(
+        InvoiceIntegration(
+            precoro_invoice_id=INVOICE_ID,
+            tenant_id=uuid4(),
+            status=IntegrationStatus.INTEGRATED,
+            xero_invoice_id=uuid4(),
+        )
+    )
+    session.commit()
+
+    response = client.post("/invoices/send", json=invoice)
+
+    assert response.status_code == 409
+    assert "another Xero organisation" in response.json()["error"]["message"]

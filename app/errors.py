@@ -75,6 +75,19 @@ class NotConnectedError(AppError):
         )
 
 
+class TokensUnreadableError(AppError):
+    """The stored tokens were encrypted with another key."""
+
+    status_code = 503
+    code = "tokens_unreadable"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The stored Xero tokens can't be decrypted: TOKEN_ENCRYPTION_KEY has changed. "
+            f"Restore the key or connect again at {CONNECT_PATH}"
+        )
+
+
 class XeroUnavailableError(AppError):
     status_code = 502
     code = "xero_unavailable"
@@ -121,8 +134,17 @@ class BillConflictError(AppError):
 
 
 class SendInProgressError(AppError):
+    """The same invoice is being sent by another request."""
+
     status_code = 409
     code = "send_in_progress"
+
+
+class TooManySendsError(AppError):
+    """As many invoices are being sent as the app allows at a time."""
+
+    status_code = 503
+    code = "too_many_sends"
 
 
 def error_response(
@@ -136,6 +158,7 @@ def error_response(
 XERO_ERRORS: tuple[type[AppError], ...] = (
     OAuthFailedError,
     NotConnectedError,
+    TokensUnreadableError,
     XeroRejectedError,
     XeroUnavailableError,
     XeroRateLimitedError,

@@ -6,9 +6,15 @@ from app.errors import (
     BillConflictError,
     MissingMappingsError,
     SendInProgressError,
+    TooManySendsError,
     error_responses,
 )
-from app.schemas.invoices import InvoiceIntegrationResponse, PrecoroInvoice, SendInvoiceResponse
+from app.schemas.invoices import (
+    InvoiceId,
+    InvoiceIntegrationResponse,
+    PrecoroInvoice,
+    SendInvoiceResponse,
+)
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
 
@@ -20,6 +26,7 @@ router = APIRouter(prefix="/invoices", tags=["invoices"])
         MissingMappingsError,
         BillConflictError,
         SendInProgressError,
+        TooManySendsError,
         validates_input=True,
     ),
 )
@@ -28,6 +35,6 @@ def send_invoice(invoice: PrecoroInvoice, service: BillServiceDep) -> SendInvoic
 
 
 @router.get("/{invoice_id}/integration", responses=error_responses(validates_input=True))
-def get_integration(invoice_id: int, service: BillServiceDep) -> InvoiceIntegrationResponse:
+def get_integration(invoice_id: InvoiceId, service: BillServiceDep) -> InvoiceIntegrationResponse:
     integration, attempts = service.get_history(invoice_id)
     return InvoiceIntegrationResponse.build(invoice_id, integration, attempts)

@@ -2,20 +2,20 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
 
 from app.clock import Clock
 from app.errors import (
     AppError,
     BillConflictError,
     MissingMappingsError,
-    NotConnectedError,
     SendInProgressError,
     XeroRejectedError,
     XeroUnavailableError,
 )
 from app.integrations.xero.accounting import XeroAccounting
-from app.integrations.xero.mappers import bill_number, to_bill
+from app.integrations.xero.mappers import to_bill
 from app.integrations.xero.schemas import XeroInvoice
 from app.models import (
     CHART_OF_ACCOUNTS_FIELD_ID,
@@ -36,31 +36,31 @@ class BillService:
     """Sends a Precoro invoice to Xero as a bill and records every attempt.
 
     The attempt is committed as pending before Xero is called and finished after, so a crash
-    in between leaves a trace. The next send then finds the bill in Xero by its number.
+    in between leaves a trace. The next send then finds the bill in Xero by what was sent.
     """
 
     def __init__(
         self,
         session: Session,
-        session_factory: sessionmaker[Session],
+        lock_engine: Engine,
         xero: XeroAccounting,
         clock: Clock,
     ) -> None:
         self._session = session
-        self._session_factory = session_factory
+        self._lock_engine = lock_engine
         self._xero = xero
         self._clock = clock
         self._invoices = InvoiceRepository(session)
 
     def send(self, invoice: PrecoroInvoice) -> IntegrationAttempt:
-        with invoice_lock(self._session_factory, invoice.id) as acquired:
+        with invoice_lock(self._lock_engine, invoice.id) as acquired:
             if not acquired:
                 raise SendInProgressError(f"Invoice {invoice.id} is being sent right now")
             integration, attempt = self._start(invoice)
             try:
                 bill = self._build_bill(invoice, integration)
                 result = self._deliver(invoice, bill, integration, attempt)
-            except AppError as exc:
+            except Exception as exc:  # any failure must leave a reason in the history
                 self._finish_failed(integration, attempt, exc)
                 raise
             self._finish_sent(integration, attempt, result)
@@ -73,16 +73,12 @@ class BillService:
         return self._invoices.get(invoice_id), self._invoices.list_attempts(invoice_id)
 
     def _start(self, invoice: PrecoroInvoice) -> tuple[InvoiceIntegration, IntegrationAttempt]:
-        connection = ConnectionRepository(self._session).get()
-        if connection is None:
-            raise NotConnectedError()
         integration = self._invoices.get(invoice.id)
         if integration is None:
-            integration = InvoiceIntegration(
-                precoro_invoice_id=invoice.id, tenant_id=connection.tenant_id
-            )
-        elif integration.xero_invoice_id is None:
-            integration.tenant_id = connection.tenant_id
+            integration = InvoiceIntegration(precoro_invoice_id=invoice.id)
+        if integration.xero_invoice_id is None:
+            connection = ConnectionRepository(self._session).get()
+            integration.tenant_id = connection.tenant_id if connection else None
         integration.status = IntegrationStatus.PENDING
         self._invoices.add(integration)
 
@@ -147,9 +143,8 @@ class BillService:
         integration: InvoiceIntegration,
         attempt: IntegrationAttempt,
     ) -> XeroInvoice:
-        self._session.commit()  # don't keep a transaction open while waiting for Xero
         if integration.xero_invoice_id is None:
-            found = self._find_bill(invoice, UUID(bill["Contact"]["ContactID"]))
+            found = self._find_bill(invoice.id, bill)
             if found is not None:
                 attempt.action = AttemptAction.UPDATE
                 attempt.xero_invoice_id = integration.xero_invoice_id = found
@@ -189,29 +184,40 @@ class BillService:
             return refusal
         return XeroRejectedError([reason, *refusal.messages], refusal.response_body)
 
-    def _find_bill(self, invoice: PrecoroInvoice, contact_id: UUID) -> UUID | None:
+    def _find_bill(self, invoice_id: int, bill: dict[str, Any]) -> UUID | None:
         """The bill an earlier send may have created without the app learning about it.
 
-        It is ours only if its Url is the invoice's own. Another bill with the same number and
-        supplier may be the accountant's: neither overwritten nor doubled, the user decides.
+        Searched by what the earlier attempts sent as well: the invoice's number or supplier
+        may have been corrected since. The bill is ours only if its Url is one we sent. Another
+        bill with the same number and supplier may be the accountant's: neither overwritten nor
+        doubled, the user decides.
         """
-        number = bill_number(invoice)
-        found = self._xero.find_bills(number, contact_id)
+        earlier = [a.request_payload for a in self._invoices.list_attempts(invoice_id)]
+        self._session.commit()  # don't keep a transaction open while waiting for Xero
+        sent = [bill, *(payload for payload in earlier if payload)]
+        urls = {b["Url"] for b in sent if "Url" in b}
+        searches = dict.fromkeys((b["InvoiceNumber"], b["Contact"]["ContactID"]) for b in sent)
+
+        found: dict[UUID, XeroInvoice] = {}
+        for number, contact_id in searches:
+            found |= {b.invoice_id: b for b in self._xero.find_bills(number, UUID(contact_id))}
         if not found:
             return None
-        ours = [bill for bill in found if invoice.url and bill.url == invoice.url]
+        ours = [b.invoice_id for b in found.values() if b.url in urls]
         if len(ours) == 1:
-            return ours[0].invoice_id
+            return ours[0]
         reason = (
             "several of them link to this invoice"
             if ours
             else "none of them links to this invoice, so they may have been entered by hand"
         )
+        numbers = ", ".join(dict.fromkeys(number for number, _ in searches))
         raise BillConflictError(
-            f"Xero already has bills with number {number} for this supplier, and {reason}. "
+            f"Xero already has bills with number {numbers} for this supplier, and {reason}. "
             "Void the extra bill or change its number in Xero, then send the invoice again",
             details=[
-                f"bill {b.invoice_id}: {b.status}, total {b.total}, url {b.url}" for b in found
+                f"bill {b.invoice_id}: {b.status}, total {b.total}, url {b.url}"
+                for b in found.values()
             ],
         )
 
@@ -229,21 +235,26 @@ class BillService:
         self._finish(attempt)
 
     def _finish_failed(
-        self, integration: InvoiceIntegration, attempt: IntegrationAttempt, error: AppError
+        self, integration: InvoiceIntegration, attempt: IntegrationAttempt, error: Exception
     ) -> None:
-        # Forget half-made changes, then record the failure. The link to the bill stays.
-        self._session.rollback()
-        integration.status = IntegrationStatus.FAILED
-        attempt.outcome = AttemptOutcome.FAILED
-        messages = [error.message, *(d for d in error.details if isinstance(d, str))]
+        self._session.rollback()  # forget half-made changes; the link to the bill stays
         if isinstance(error, XeroRejectedError):
-            messages = error.messages
-            attempt.xero_response = error.response_body
-        elif isinstance(error, XeroUnavailableError) and attempt.request_payload:
+            messages = list(error.messages)
+        elif isinstance(error, AppError):
+            messages = [error.message, *(d for d in error.details if isinstance(d, str))]
+        else:
+            messages = ["Unexpected error in the app, see its log"]
+        outcome_known = isinstance(error, AppError) and not isinstance(error, XeroUnavailableError)
+        if attempt.request_payload and not outcome_known:
             messages.append(
                 "The bill may have been saved in Xero; sending the invoice again won't double it"
             )
+
+        integration.status = IntegrationStatus.FAILED
+        attempt.outcome = AttemptOutcome.FAILED
         attempt.messages = messages
+        if isinstance(error, XeroRejectedError):
+            attempt.xero_response = error.response_body
         self._finish(attempt)
 
     def _finish(self, attempt: IntegrationAttempt) -> None:

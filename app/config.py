@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # Retries of a create must also fit into the 6 minutes Xero remembers an Idempotency-Key.
     xero_max_retry_wait_seconds: float = 60
 
+    # Xero allows 5 calls at a time per organisation; more sends would only collect 429s.
+    max_concurrent_sends: int = 5
+
     database_url: str
     database_connect_timeout_seconds: int = 5
 

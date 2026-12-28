@@ -1,9 +1,11 @@
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import Engine, func, select
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
+from sqlalchemy.orm import Session
 
+from app.errors import TooManySendsError
 from app.models import IntegrationAttempt, InvoiceIntegration
 
 
@@ -28,16 +30,16 @@ class InvoiceRepository:
 
 
 @contextmanager
-def invoice_lock(session_factory: sessionmaker[Session], invoice_id: int) -> Iterator[bool]:
+def invoice_lock(lock_engine: Engine, invoice_id: int) -> Iterator[bool]:
     """Hold a lock on the invoice while it is being sent; yields False if it is taken.
 
     An advisory lock in a transaction of its own: a row lock would be released by the first
     commit of the send, before the call to Xero. If the app crashes, its connection closes
     and Postgres releases the lock.
     """
-    with session_factory() as session:
-        acquired = session.scalar(select(func.pg_try_advisory_xact_lock(invoice_id)))
-        try:
-            yield bool(acquired)
-        finally:
-            session.commit()  # ends the transaction, which releases the lock
+    try:
+        connection = lock_engine.connect()
+    except PoolTimeoutError as exc:
+        raise TooManySendsError("Too many invoices are being sent, try again shortly") from exc
+    with connection, connection.begin():  # the end of the transaction releases the lock
+        yield bool(connection.scalar(select(func.pg_try_advisory_xact_lock(invoice_id))))

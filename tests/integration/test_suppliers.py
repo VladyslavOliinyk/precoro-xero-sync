@@ -43,10 +43,11 @@ def test_every_page_can_be_listed_and_imported_contacts_are_marked(
     first, last = _contact("ABC Furniture"), _contact("Young Bros")
     by_id = respx_mock.get(CONTACTS_URL, params={"IDs": last["ContactID"]})
     by_id.respond(json=_page(last))
-    respx_mock.get(CONTACTS_URL, params={"page": 1, "order": "Name"}).respond(
+    active = {"where": 'ContactStatus=="ACTIVE"', "order": "Name"}
+    respx_mock.get(CONTACTS_URL, params={"page": 1, **active}).respond(
         json=_page(first, page_count=2)
     )
-    respx_mock.get(CONTACTS_URL, params={"page": 2, "order": "Name"}).respond(
+    respx_mock.get(CONTACTS_URL, params={"page": 2, **active}).respond(
         json=_page(last, page=2, page_count=2)
     )
     _import(client, last)

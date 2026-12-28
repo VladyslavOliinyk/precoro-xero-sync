@@ -1,17 +1,26 @@
 """Life of the tokens after connecting: silent refresh, dead refresh token, disconnect."""
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from urllib.parse import parse_qs
+from uuid import uuid4
 
 import httpx
 import pytest
 import respx
+from cryptography.fernet import Fernet
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine, delete
 
+from app.config import Settings
 from app.errors import NotConnectedError, OAuthFailedError, XeroUnavailableError
-from app.integrations.xero.oauth import CONNECTIONS_URL, TOKEN_URL
+from app.integrations.xero.oauth import CONNECTIONS_URL, TOKEN_URL, XeroOAuthClient
 from app.integrations.xero.token_store import TokenStore
-from app.models import XeroConnection
+from app.main import create_app
+from app.models import ConnectionStatus, XeroConnection
+from app.security import TokenCipher
 from tests.helpers import FakeClock
 
 
@@ -118,5 +127,58 @@ def test_disconnect_works_with_a_warning_when_xero_is_down(
 
     body = client.delete("/connection").json()
 
+    assert body["status"] == "disconnected"
+    assert "Connected apps" in body["warning"]
+
+
+def test_parallel_requests_with_an_expired_token_refresh_it_once(
+    engine: Engine, settings: Settings, respx_mock: respx.MockRouter
+) -> None:
+    # Real commits on separate connections: the shared test transaction can't show a race.
+    app = create_app(settings)
+    cipher = app.state.token_cipher
+
+    def slow_refresh(_: httpx.Request) -> httpx.Response:
+        time.sleep(0.3)  # long enough for the other requests to arrive
+        return _token_pair(2)
+
+    route = respx_mock.post(TOKEN_URL).mock(side_effect=slow_refresh)
+    oauth = XeroOAuthClient(app.state.http, "id", "secret", settings.xero_redirect_uri)
+    clock = FakeClock()
+    store = TokenStore(app.state.session_factory, oauth, cipher, clock)
+    try:
+        with app.state.session_factory() as session:
+            session.add(
+                XeroConnection(
+                    tenant_id=uuid4(),
+                    tenant_name="Demo",
+                    connection_id=uuid4(),
+                    access_token_enc=cipher.encrypt("access-1"),
+                    refresh_token_enc=cipher.encrypt("refresh-1"),
+                    access_expires_at=clock.now(),
+                    status=ConnectionStatus.CONNECTED,
+                )
+            )
+            session.commit()
+        with ThreadPoolExecutor(4) as pool:
+            tokens = {access.token for access in pool.map(lambda _: store.get(), range(4))}
+    finally:
+        with engine.begin() as cleanup:
+            cleanup.execute(delete(XeroConnection))
+
+    assert tokens == {"access-2"}
+    assert route.call_count == 1
+
+
+def test_changed_encryption_key_is_explained_and_does_not_block_disconnecting(
+    app: FastAPI, client: TestClient, connected: XeroConnection
+) -> None:
+    app.state.token_cipher = TokenCipher(Fernet.generate_key().decode())
+
+    refused = client.get("/xero/contacts")
+    assert refused.status_code == 503
+    assert refused.json()["error"]["code"] == "tokens_unreadable"
+
+    body = client.delete("/connection").json()
     assert body["status"] == "disconnected"
     assert "Connected apps" in body["warning"]

@@ -19,7 +19,8 @@ class InvoiceIntegration(Base, TimestampMixin):
     __tablename__ = "invoice_integrations"
 
     precoro_invoice_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    tenant_id: Mapped[UUID]
+    # The organisation of the bill; null if the app wasn't connected to any when asked to send.
+    tenant_id: Mapped[UUID | None]
     status: Mapped[IntegrationStatus] = mapped_column(
         db_enum(IntegrationStatus, "integration_status")
     )

@@ -1,4 +1,6 @@
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
+
+from app.errors import TokensUnreadableError
 
 
 class TokenCipher:
@@ -11,4 +13,7 @@ class TokenCipher:
         return self._fernet.encrypt(value.encode()).decode()
 
     def decrypt(self, value: str) -> str:
-        return self._fernet.decrypt(value.encode()).decode()
+        try:
+            return self._fernet.decrypt(value.encode()).decode()
+        except InvalidToken as exc:
+            raise TokensUnreadableError() from exc

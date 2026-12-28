@@ -10,6 +10,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import Depends, Request
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.clock import Clock, SystemClock
@@ -42,6 +43,11 @@ def get_session(session_factory: SessionFactoryDep) -> Iterator[Session]:
     # Services own transactions (explicit commit); closing rolls back anything left open.
     with session_factory() as session:
         yield session
+
+
+def get_lock_engine(request: Request) -> Engine:
+    engine: Engine = request.app.state.lock_engine
+    return engine
 
 
 def get_clock() -> Clock:
@@ -140,9 +146,12 @@ AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
 
 
 def get_bill_service(
-    session: SessionDep, session_factory: SessionFactoryDep, xero: XeroDep, clock: ClockDep
+    session: SessionDep,
+    lock_engine: Annotated[Engine, Depends(get_lock_engine)],
+    xero: XeroDep,
+    clock: ClockDep,
 ) -> BillService:
-    return BillService(session, session_factory, xero, clock)
+    return BillService(session, lock_engine, xero, clock)
 
 
 BillServiceDep = Annotated[BillService, Depends(get_bill_service)]

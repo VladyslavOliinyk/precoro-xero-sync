@@ -23,6 +23,10 @@ def _refuse_float(value: Any) -> Any:
 
 ExactDecimal = Annotated[Decimal, BeforeValidator(_refuse_float)]
 
+# Bounded by the database columns: a larger number is a clear 422 instead of a database error.
+InvoiceId = Annotated[int, Field(ge=1, le=2**63 - 1)]
+SupplierId = Annotated[int, Field(ge=1, le=2**31 - 1)]
+
 
 class PrecoroCustomField(BaseModel):
     custom_field_id: int
@@ -48,9 +52,9 @@ class PrecoroInvoice(BaseModel):
     """An approved invoice as Precoro sends it; fields the bill doesn't use are ignored."""
 
     entity_type: Literal["invoice"]
-    id: int
+    id: InvoiceId
     idn: str = Field(min_length=1)
-    supplier_id: int
+    supplier_id: SupplierId
     invoice_number: str | None = None
     currency: str
     issue_date: date
