@@ -1,0 +1,95 @@
+import secrets
+from datetime import timedelta
+
+from sqlalchemy.orm import Session
+
+from app.clock import Clock
+from app.errors import InvalidOAuthStateError, OAuthFailedError
+from app.integrations.xero.oauth import XeroOAuthClient
+from app.integrations.xero.schemas import TokenResponse, XeroTenant
+from app.models import SINGLETON_CONNECTION_ID, ConnectionStatus, XeroConnection
+from app.repositories.connection_repository import ConnectionRepository
+from app.security import TokenCipher
+
+STATE_TTL = timedelta(minutes=10)
+
+
+class ConnectionService:
+    """Connects the app to one Xero organisation."""
+
+    def __init__(
+        self, session: Session, oauth: XeroOAuthClient, cipher: TokenCipher, clock: Clock
+    ) -> None:
+        self._session = session
+        self._connections = ConnectionRepository(session)
+        self._oauth = oauth
+        self._cipher = cipher
+        self._clock = clock
+
+    def get(self) -> XeroConnection | None:
+        return self._connections.get()
+
+    def start(self) -> tuple[str, str]:
+        """Issue a one-time state; return it with the Xero link to send the user to."""
+        now = self._clock.now()
+        state = secrets.token_urlsafe(32)
+        self._connections.delete_states_before(now - STATE_TTL)
+        self._connections.add_state(state, created_at=now)
+        self._session.commit()
+        return state, self._oauth.authorize_url(state)
+
+    def consume_state(self, state: str | None, browser_state: str | None) -> None:
+        """Accept a callback only from the browser that started the flow, once, within the TTL."""
+        if (
+            not state
+            or not browser_state
+            or not secrets.compare_digest(state.encode(), browser_state.encode())
+        ):
+            raise InvalidOAuthStateError("Authorisation state does not match, connect again")
+        issued_at = self._connections.pop_state(state)
+        # Committed before calling Xero: the state stays used even if the rest fails.
+        self._session.commit()
+        if issued_at is None or self._clock.now() - issued_at > STATE_TTL:
+            raise InvalidOAuthStateError("Authorisation link is used or expired, connect again")
+
+    def complete(self, code: str) -> XeroConnection:
+        """Exchange the code for tokens and store the organisation the user has chosen."""
+        requested_at = self._clock.now()
+        tokens = self._oauth.exchange_code(code)
+        tenant = _choose_tenant(self._oauth.list_tenants(tokens), tokens)
+        connection = self._connections.save(
+            XeroConnection(
+                id=SINGLETON_CONNECTION_ID,
+                tenant_id=tenant.tenant_id,
+                tenant_name=tenant.tenant_name or str(tenant.tenant_id),
+                connection_id=tenant.connection_id,
+                access_token_enc=self._cipher.encrypt(tokens.access_token.get_secret_value()),
+                refresh_token_enc=self._cipher.encrypt(tokens.refresh_token.get_secret_value()),
+                access_expires_at=requested_at + timedelta(seconds=tokens.expires_in),
+                status=ConnectionStatus.CONNECTED,
+            )
+        )
+        self._session.commit()
+        return connection
+
+
+def _choose_tenant(tenants: list[XeroTenant], tokens: TokenResponse) -> XeroTenant:
+    """Pick the organisation the user has just authorised.
+
+    Xero lists every organisation connected to this app, and marks none as current when the
+    user continues without adding a new one. Then the choice is clear only if there is one:
+    guessing could send bills to the wrong organisation's books.
+    """
+    organisations = [t for t in tenants if t.tenant_type == "ORGANISATION"]
+    if not organisations:
+        raise OAuthFailedError("No Xero organisation was connected, connect again and choose one")
+    event_id = tokens.authentication_event_id
+    current = [t for t in organisations if t.auth_event_id == event_id]
+    candidates = current or organisations
+    if len(candidates) > 1:
+        raise OAuthFailedError(
+            "Several Xero organisations are connected and it is unclear which one to use. "
+            "Disconnect the extra ones in Xero (Settings > Connected apps) and connect again",
+            details=[t.tenant_name for t in candidates],
+        )
+    return candidates[0]

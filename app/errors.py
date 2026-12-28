@@ -36,6 +36,21 @@ class DatabaseUnavailableError(AppError):
     code = "database_unavailable"
 
 
+class InvalidOAuthStateError(AppError):
+    status_code = 400
+    code = "invalid_oauth_state"
+
+
+class OAuthFailedError(AppError):
+    status_code = 400
+    code = "oauth_failed"
+
+
+class XeroUnavailableError(AppError):
+    status_code = 502
+    code = "xero_unavailable"
+
+
 def error_response(
     status_code: int, code: str, message: str, details: list[Any] | None = None
 ) -> JSONResponse:

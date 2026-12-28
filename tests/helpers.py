@@ -1,7 +1,9 @@
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from alembic.config import Config
+from cryptography.fernet import Fernet
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.config import Settings
@@ -24,10 +26,23 @@ def make_settings(**overrides: Any) -> Settings:
         "xero_client_secret": "test-client-secret",
         "xero_redirect_uri": "http://localhost:8000/auth/callback",
         "database_url": _TestDatabase().test_database_url,
-        "token_encryption_key": "test-encryption-key",
+        "token_encryption_key": Fernet.generate_key().decode(),
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
+
+
+class FakeClock:
+    """A clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.current = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
+
+    def now(self) -> datetime:
+        return self.current
+
+    def advance(self, delta: timedelta) -> None:
+        self.current += delta
 
 
 def alembic_config(database_url: str) -> Config:

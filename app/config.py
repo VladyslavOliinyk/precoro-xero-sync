@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     xero_client_secret: SecretStr
     xero_redirect_uri: str
 
+    xero_connect_timeout_seconds: float = 5
+    xero_read_timeout_seconds: float = 30
+
     database_url: str
     database_connect_timeout_seconds: int = 5
 

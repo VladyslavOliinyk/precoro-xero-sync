@@ -8,8 +8,9 @@ from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
+from app.deps import get_clock
 from app.main import create_app
-from tests.helpers import alembic_config, make_settings
+from tests.helpers import FakeClock, alembic_config, make_settings
 
 
 @pytest.fixture
@@ -54,13 +55,19 @@ def session(connection: Connection) -> Iterator[Session]:
 
 
 @pytest.fixture
-def app(settings: Settings, connection: Connection) -> FastAPI:
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def app(settings: Settings, connection: Connection, clock: FakeClock) -> FastAPI:
     app = create_app(settings)
     app.state.session_factory = _test_session_factory(connection)
+    app.dependency_overrides[get_clock] = lambda: clock
     return app
 
 
 @pytest.fixture
 def client(app: FastAPI) -> Iterator[TestClient]:
-    with TestClient(app) as test_client:
+    with TestClient(app, follow_redirects=False) as test_client:
         yield test_client

@@ -1,12 +1,14 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 
-from app.api import health
+from app.api import auth, connection, health
 from app.config import Settings
 from app.db import create_db_engine, create_session_factory
 from app.errors import register_exception_handlers
+from app.security import TokenCipher
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -18,16 +20,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """
     settings = settings or Settings()
     engine = create_db_engine(settings)
+    http = httpx.Client(
+        timeout=httpx.Timeout(
+            settings.xero_read_timeout_seconds, connect=settings.xero_connect_timeout_seconds
+        )
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
+        http.close()
         engine.dispose()
 
     app = FastAPI(title="Precoro ↔ Xero sync", lifespan=lifespan)
     app.state.settings = settings
     app.state.session_factory = create_session_factory(engine)
+    app.state.http = http
+    app.state.token_cipher = TokenCipher(settings.token_encryption_key.get_secret_value())
 
     register_exception_handlers(app)
     app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(connection.router)
     return app
