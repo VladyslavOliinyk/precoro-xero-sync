@@ -1,3 +1,22 @@
-from app.models.base import Base
+"""All models are imported here so `Base.metadata` is complete for Alembic and tests."""
 
-__all__ = ["Base"]
+from app.models.base import Base
+from app.models.catalog import CustomFieldOption, Supplier
+from app.models.connection import SINGLETON_CONNECTION_ID, OAuthState, XeroConnection
+from app.models.enums import AttemptAction, AttemptOutcome, ConnectionStatus, IntegrationStatus
+from app.models.integration import IntegrationAttempt, InvoiceIntegration
+
+__all__ = [
+    "SINGLETON_CONNECTION_ID",
+    "AttemptAction",
+    "AttemptOutcome",
+    "Base",
+    "ConnectionStatus",
+    "CustomFieldOption",
+    "IntegrationAttempt",
+    "IntegrationStatus",
+    "InvoiceIntegration",
+    "OAuthState",
+    "Supplier",
+    "XeroConnection",
+]

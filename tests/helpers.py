@@ -1,8 +1,12 @@
+from pathlib import Path
 from typing import Any
 
+from alembic.config import Config
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.config import Settings
+
+ALEMBIC_DIR = Path(__file__).resolve().parents[1] / "alembic"
 
 
 class _TestDatabase(BaseSettings):
@@ -24,3 +28,13 @@ def make_settings(**overrides: Any) -> Settings:
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
+
+
+def alembic_config(database_url: str) -> Config:
+    """Alembic config for a given database, without alembic.ini (whose logging setup
+    would override pytest's log capture)."""
+    config = Config()
+    config.set_main_option("script_location", str(ALEMBIC_DIR))
+    # ConfigParser treats "%" as interpolation, so escape it in URLs with encoded characters.
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+    return config

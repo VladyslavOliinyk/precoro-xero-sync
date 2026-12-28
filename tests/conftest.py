@@ -1,12 +1,15 @@
 from collections.abc import Iterator
 
 import pytest
+from alembic import command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import Connection, Engine, create_engine, text
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.main import create_app
-from tests.helpers import make_settings
+from tests.helpers import alembic_config, make_settings
 
 
 @pytest.fixture
@@ -14,9 +17,47 @@ def settings() -> Settings:
     return make_settings()
 
 
+@pytest.fixture(scope="session")
+def engine() -> Iterator[Engine]:
+    """The test database with a fresh schema built by the real migrations (not create_all)."""
+    database_url = make_settings().database_url
+    engine = create_engine(database_url)
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+    command.upgrade(alembic_config(database_url), "head")
+    yield engine
+    engine.dispose()
+
+
 @pytest.fixture
-def app(settings: Settings) -> FastAPI:
-    return create_app(settings)
+def connection(engine: Engine) -> Iterator[Connection]:
+    """A connection inside a transaction that is rolled back after the test."""
+    with engine.connect() as conn:
+        transaction = conn.begin()
+        yield conn
+        transaction.rollback()
+
+
+def _test_session_factory(connection: Connection) -> sessionmaker[Session]:
+    # "create_savepoint": a commit() in app code only releases a savepoint, so the
+    # outer test transaction still rolls everything back.
+    return sessionmaker(
+        bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False
+    )
+
+
+@pytest.fixture
+def session(connection: Connection) -> Iterator[Session]:
+    with _test_session_factory(connection)() as db_session:
+        yield db_session
+
+
+@pytest.fixture
+def app(settings: Settings, connection: Connection) -> FastAPI:
+    app = create_app(settings)
+    app.state.session_factory = _test_session_factory(connection)
+    return app
 
 
 @pytest.fixture

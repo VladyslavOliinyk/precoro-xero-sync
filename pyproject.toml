@@ -41,7 +41,12 @@ select = [
     "S",    # bandit (security)
 ]
 
+[tool.ruff.lint.isort]
+# The local alembic/ folder makes ruff think the library is first-party.
+known-third-party = ["alembic"]
+
 [tool.ruff.lint.per-file-ignores]
+"alembic/versions/**" = ["E501"]  # generated DDL reads better on one line
 "tests/**" = [
     "S101",  # assert is how pytest works
     "S105",  # fake secrets in tests are fine

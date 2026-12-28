@@ -1,5 +1,9 @@
-from sqlalchemy import MetaData
-from sqlalchemy.orm import DeclarativeBase
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, ClassVar
+
+from sqlalchemy import DateTime, Enum, MetaData, func
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Explicit constraint names: Alembic can then drop or alter them by name in later migrations.
 NAMING_CONVENTION = {
@@ -13,3 +17,21 @@ NAMING_CONVENTION = {
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+    # Every datetime column is timestamptz: naive datetimes are a classic source of bugs.
+    type_annotation_map: ClassVar[dict[Any, Any]] = {datetime: DateTime(timezone=True)}
+
+
+def db_enum(enum_cls: type[StrEnum], name: str) -> Enum:
+    """A native Postgres enum that stores the enum *values* ("connected"), not member names."""
+    return Enum(enum_cls, name=name, values_callable=lambda members: [m.value for m in members])
+
+
+class TimestampMixin:
+    """Audit timestamps set by the database.
+
+    Timestamps that drive logic (token expiry, state TTL, attempt time) are set from the
+    injected Clock instead, so tests can control them.
+    """
+
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
