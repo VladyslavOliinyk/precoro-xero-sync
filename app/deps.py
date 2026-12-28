@@ -20,6 +20,7 @@ from app.integrations.xero.oauth import XeroOAuthClient
 from app.integrations.xero.token_store import TokenStore
 from app.security import TokenCipher
 from app.services.account_service import AccountService
+from app.services.bill_service import BillService
 from app.services.connection_service import ConnectionService
 from app.services.supplier_service import SupplierService
 
@@ -136,3 +137,12 @@ def get_account_service(session: SessionDep, xero: XeroDep) -> AccountService:
 
 
 AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
+
+
+def get_bill_service(
+    session: SessionDep, session_factory: SessionFactoryDep, xero: XeroDep, clock: ClockDep
+) -> BillService:
+    return BillService(session, session_factory, xero, clock)
+
+
+BillServiceDep = Annotated[BillService, Depends(get_bill_service)]

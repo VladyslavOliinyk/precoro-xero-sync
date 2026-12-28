@@ -1,0 +1,318 @@
+"""Sending a Precoro invoice to Xero: checks, creating the bill once, recording the result."""
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+import respx
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session
+
+from app.integrations.xero.client import API_URL
+from app.models import (
+    AttemptAction,
+    AttemptOutcome,
+    CustomFieldOption,
+    IntegrationAttempt,
+    IntegrationStatus,
+    InvoiceIntegration,
+    Supplier,
+    XeroConnection,
+)
+
+INVOICE_ID = 73015
+INVOICE_URL = "https://precoro.example/invoices/73015"
+INVOICES_URL = f"{API_URL}/Invoices"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+NO_BILLS: dict[str, Any] = {"Invoices": []}
+
+
+@pytest.fixture
+def supplier(session: Session, connected: XeroConnection) -> Supplier:
+    supplier = Supplier(
+        tenant_id=connected.tenant_id, xero_contact_id=uuid4(), name="ABC Furniture"
+    )
+    session.add(supplier)
+    session.commit()
+    return supplier
+
+
+@pytest.fixture
+def options(session: Session, connected: XeroConnection) -> list[CustomFieldOption]:
+    options = [
+        CustomFieldOption(
+            custom_field_id=12,
+            tenant_id=connected.tenant_id,
+            xero_account_id=uuid4(),
+            code=code,
+            name=name,
+        )
+        for code, name in [("453", "Office Expenses"), ("461", "Printing")]
+    ]
+    session.add_all(options)
+    session.commit()
+    return options
+
+
+@pytest.fixture
+def invoice(supplier: Supplier, options: list[CustomFieldOption]) -> dict[str, Any]:
+    """The invoice from the task, with the IDs of the imported supplier and accounts."""
+    payload: dict[str, Any] = json.loads((FIXTURES / "precoro_invoice.json").read_text("utf-8"))
+    payload["supplier_id"] = supplier.id
+    for item, option in zip(payload["items"], [options[0], options[1], options[0]], strict=True):
+        item["custom_fields"][0]["option_id"] = option.id
+    return payload
+
+
+def _bill(invoice_id: str, total: float = 1287.50, url: str | None = INVOICE_URL) -> Any:
+    bill = {"InvoiceID": invoice_id, "Status": "AUTHORISED", "Total": total}
+    return {**bill, "Url": url} if url else bill
+
+
+def _saved(invoice_id: str, total: float = 1287.50) -> httpx.Response:
+    return httpx.Response(200, json={"Invoices": [_bill(invoice_id, total)]})
+
+
+def _sent_body(route: respx.Route) -> Any:
+    return json.loads(route.calls.last.request.content)
+
+
+def _integration(session: Session) -> InvoiceIntegration:
+    session.expire_all()
+    return session.get_one(InvoiceIntegration, INVOICE_ID)
+
+
+def _attempts(session: Session) -> Sequence[IntegrationAttempt]:
+    return session.scalars(select(IntegrationAttempt)).all()
+
+
+def test_valid_invoice_becomes_an_approved_bill_linked_to_it(
+    client: TestClient,
+    session: Session,
+    invoice: dict[str, Any],
+    supplier: Supplier,
+    options: list[CustomFieldOption],
+    respx_mock: respx.MockRouter,
+) -> None:
+    bill_id = str(uuid4())
+    search = respx_mock.get(INVOICES_URL).respond(json=NO_BILLS)
+    create = respx_mock.post(INVOICES_URL).mock(return_value=_saved(bill_id))
+
+    response = client.post("/invoices/send", json=invoice)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["status"], body["action"]) == ("integrated", "create")
+    assert body["xero_invoice_id"] == bill_id
+    assert body["warnings"] == []
+
+    office, printing = (str(option.xero_account_id) for option in options)
+    assert _sent_body(create) == {
+        "Type": "ACCPAY",
+        "Status": "AUTHORISED",
+        "LineAmountTypes": "NoTax",
+        "Contact": {"ContactID": str(supplier.xero_contact_id)},
+        "InvoiceNumber": "PD-88213",
+        "CurrencyCode": "USD",
+        "Date": "2026-12-01",
+        "DueDate": "2026-12-31",
+        "Url": "https://precoro.example/invoices/73015",
+        "LineItems": [
+            {
+                "Description": "Ergonomic office chair\nModel K2, black",
+                "Quantity": "5",
+                "UnitAmount": "189.90",
+                "AccountID": office,
+            },
+            {
+                "Description": "Printer paper A4\nBox of 5 reams",
+                "Quantity": "8",
+                "UnitAmount": "32.25",
+                "AccountID": printing,
+            },
+            {
+                "Description": "Delivery and assembly",
+                "Quantity": "2.5",
+                "UnitAmount": "32.00",
+                "AccountID": office,
+            },
+        ],
+    }
+    # Voided and deleted bills with this number don't count.
+    query = search.calls.last.request.url.params
+    assert query["where"] == 'Type=="ACCPAY" AND InvoiceNumber=="PD-88213"'
+    assert query["Statuses"] == "DRAFT,SUBMITTED,AUTHORISED,PAID"
+
+    (attempt,) = _attempts(session)
+    assert create.calls.last.request.headers["Idempotency-Key"] == str(attempt.id)
+    assert attempt.outcome is AttemptOutcome.SUCCESS
+    assert str(_integration(session).xero_invoice_id) == bill_id
+
+
+def test_missing_supplier_and_accounts_are_all_named_and_nothing_is_sent(
+    client: TestClient, session: Session, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    # No Xero route is mocked: any call to Xero would fail the test.
+    invoice["supplier_id"] = 999
+    invoice["items"][1]["custom_fields"][0]["option_id"] = 888
+    invoice["items"][2]["custom_fields"] = []
+
+    response = client.post("/invoices/send", json=invoice)
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "missing_mappings"
+    assert error["details"] == [
+        "supplier 999 is not imported",
+        "line 502 (Printer paper A4): option 888 of field 12 is not imported",
+        "line 503 (Delivery and assembly): no option of field 12 is chosen",
+    ]
+    assert _integration(session).status is IntegrationStatus.FAILED
+    assert _attempts(session)[0].request_payload is None
+
+
+def test_archived_supplier_and_account_are_refused(
+    client: TestClient,
+    session: Session,
+    invoice: dict[str, Any],
+    supplier: Supplier,
+    options: list[CustomFieldOption],
+    respx_mock: respx.MockRouter,
+) -> None:
+    supplier.is_active = options[1].is_active = False
+    session.commit()
+
+    details = client.post("/invoices/send", json=invoice).json()["error"]["details"]
+
+    assert len(details) == 2
+    assert "archived in Xero" in details[0]
+    assert "line 502" in details[1]
+
+
+def test_refused_bill_is_recorded_and_can_be_sent_again(
+    client: TestClient, session: Session, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    bill_id = str(uuid4())
+    refusal = {
+        "ErrorNumber": 10,
+        "Type": "ValidationException",
+        "Message": "A validation exception occurred",
+        "Elements": [{"ValidationErrors": [{"Message": "Account code 'NOPE' is not valid"}]}],
+    }
+    respx_mock.get(INVOICES_URL).respond(json=NO_BILLS)
+    create = respx_mock.post(INVOICES_URL).mock(
+        side_effect=[httpx.Response(400, json=refusal), _saved(bill_id)]
+    )
+
+    refused = client.post("/invoices/send", json=invoice)
+
+    assert refused.status_code == 422
+    assert refused.json()["error"]["details"] == ["Account code 'NOPE' is not valid"]
+    (failed,) = _attempts(session)
+    assert failed.outcome is AttemptOutcome.FAILED
+    assert failed.messages == ["Account code 'NOPE' is not valid"]
+    assert failed.xero_response == refusal
+    assert _integration(session).status is IntegrationStatus.FAILED
+
+    assert client.post("/invoices/send", json=invoice).status_code == 200
+
+    assert _integration(session).status is IntegrationStatus.INTEGRATED
+    assert len(_attempts(session)) == 2
+    keys = {call.request.headers["Idempotency-Key"] for call in create.calls}
+    assert len(keys) == 2  # a new attempt never gets the cached answer of the old one
+
+
+def test_bill_created_by_a_failed_send_is_found_and_updated_not_doubled(
+    client: TestClient, session: Session, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    # Xero created the bill, but answered with an error, so the app never got its ID.
+    bill_id = str(uuid4())
+    search = respx_mock.get(INVOICES_URL)
+    save = respx_mock.post(INVOICES_URL)
+    search.respond(json=NO_BILLS)
+    save.respond(500)
+    assert client.post("/invoices/send", json=invoice).status_code == 502
+    assert "may have been saved" in _attempts(session)[0].messages[-1]
+
+    search.respond(json={"Invoices": [_bill(bill_id)]})
+    save.mock(return_value=_saved(bill_id))
+    body = client.post("/invoices/send", json=invoice).json()
+
+    assert (body["action"], body["xero_invoice_id"]) == ("update", bill_id)
+    assert _sent_body(save)["InvoiceID"] == bill_id
+
+
+@pytest.mark.parametrize(
+    ("urls", "reason"),
+    [
+        ([None], "entered by hand"),
+        (["https://precoro.example/invoices/1"], "entered by hand"),
+        ([INVOICE_URL, INVOICE_URL], "several of them link to this invoice"),
+    ],
+)
+def test_unclear_bills_are_listed_and_left_alone(
+    client: TestClient,
+    session: Session,
+    invoice: dict[str, Any],
+    respx_mock: respx.MockRouter,
+    urls: list[str | None],
+    reason: str,
+) -> None:
+    # POST isn't mocked: neither an update nor a new bill may be sent.
+    bills = [_bill(str(uuid4()), url=url) for url in urls]
+    respx_mock.get(INVOICES_URL).respond(json={"Invoices": bills})
+
+    response = client.post("/invoices/send", json=invoice)
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert reason in error["message"]
+    assert all(b["InvoiceID"] in line for b, line in zip(bills, error["details"], strict=True))
+    assert _integration(session).status is IntegrationStatus.FAILED
+
+
+def test_different_total_is_a_warning(
+    client: TestClient, session: Session, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    respx_mock.get(INVOICES_URL).respond(json=NO_BILLS)
+    respx_mock.post(INVOICES_URL).mock(return_value=_saved(str(uuid4()), total=1287.49))
+
+    body = client.post("/invoices/send", json=invoice).json()
+
+    assert body["status"] == "integrated"
+    assert body["warnings"] == ["Xero's total 1287.49 differs from Precoro's sum 1287.50"]
+    assert _attempts(session)[0].messages == body["warnings"]
+
+
+def test_invoice_being_sent_is_not_sent_in_parallel(
+    client: TestClient, engine: Engine, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    with engine.connect() as other_request:
+        other_request.execute(select(func.pg_advisory_xact_lock(INVOICE_ID)))
+        response = client.post("/invoices/send", json=invoice)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "send_in_progress"
+
+
+def test_send_after_a_disconnect_says_the_app_is_not_connected(
+    client: TestClient,
+    session: Session,
+    connected: XeroConnection,
+    invoice: dict[str, Any],
+    respx_mock: respx.MockRouter,
+) -> None:
+    respx_mock.delete(url__regex=r".*/connections/.*").respond(204)
+    client.delete("/connection")
+
+    response = client.post("/invoices/send", json=invoice)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "not_connected"
+    (attempt,) = _attempts(session)
+    assert (attempt.action, attempt.outcome) == (AttemptAction.CREATE, AttemptOutcome.FAILED)

@@ -47,9 +47,18 @@ class XeroClient:
     def get(self, path: str, params: Mapping[str, str | int] | None = None) -> dict[str, Any]:
         return self._request("GET", path, params=params)
 
-    def post(self, path: str, body: Any, *, idempotency_key: str) -> dict[str, Any]:
+    def post(
+        self,
+        path: str,
+        body: Any,
+        *,
+        idempotency_key: str,
+        params: Mapping[str, str | int] | None = None,
+    ) -> dict[str, Any]:
         """The key is mandatory: without it a retry after a timeout could create a duplicate."""
-        return self._request("POST", path, body=body, idempotency_key=idempotency_key)
+        return self._request(
+            "POST", path, params=params, body=body, idempotency_key=idempotency_key
+        )
 
     def _request(
         self,

@@ -14,11 +14,7 @@ from app.models.enums import AttemptAction, AttemptOutcome, IntegrationStatus
 
 
 class InvoiceIntegration(Base, TimestampMixin):
-    """Current state of one Precoro invoice in Xero. No row means "not integrated".
-
-    The row is also the lock (SELECT ... FOR UPDATE) that keeps two concurrent sends
-    of the same invoice from creating two bills.
-    """
+    """Current state of one Precoro invoice in Xero. No row means "not integrated"."""
 
     __tablename__ = "invoice_integrations"
 

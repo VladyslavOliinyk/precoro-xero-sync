@@ -17,6 +17,11 @@ class SupplierRepository:
             select(Supplier).where(Supplier.tenant_id == tenant_id).order_by(Supplier.id)
         ).all()
 
+    def get(self, tenant_id: UUID, supplier_id: int) -> Supplier | None:
+        return self._session.scalars(
+            select(Supplier).where(Supplier.tenant_id == tenant_id, Supplier.id == supplier_id)
+        ).one_or_none()
+
     def get_by_contact_ids(
         self, tenant_id: UUID, contact_ids: Collection[UUID]
     ) -> Sequence[Supplier]:

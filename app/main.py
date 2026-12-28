@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
-from app.api import accounts, auth, connection, health, suppliers
+from app.api import accounts, auth, connection, health, invoices, suppliers
 from app.config import Settings
 from app.db import create_db_engine, create_session_factory
 from app.errors import register_exception_handlers
@@ -44,4 +44,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(connection.router)
     app.include_router(suppliers.router)
     app.include_router(accounts.router)
+    app.include_router(invoices.router)
     return app

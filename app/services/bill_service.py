@@ -1,0 +1,214 @@
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.clock import Clock
+from app.errors import (
+    AppError,
+    BillConflictError,
+    MissingMappingsError,
+    NotConnectedError,
+    SendInProgressError,
+    XeroRejectedError,
+    XeroUnavailableError,
+)
+from app.integrations.xero.accounting import XeroAccounting
+from app.integrations.xero.mappers import bill_number, to_bill
+from app.integrations.xero.schemas import XeroInvoice
+from app.models import (
+    CHART_OF_ACCOUNTS_FIELD_ID,
+    AttemptAction,
+    AttemptOutcome,
+    IntegrationAttempt,
+    IntegrationStatus,
+    InvoiceIntegration,
+)
+from app.repositories.connection_repository import ConnectionRepository
+from app.repositories.invoice_repository import InvoiceRepository, invoice_lock
+from app.repositories.option_repository import OptionRepository
+from app.repositories.supplier_repository import SupplierRepository
+from app.schemas.invoices import PrecoroInvoice
+
+
+class BillService:
+    """Sends a Precoro invoice to Xero as a bill and records every attempt.
+
+    The attempt is committed as pending before Xero is called and finished after, so a crash
+    in between leaves a trace. The next send then finds the bill in Xero by its number.
+    """
+
+    def __init__(
+        self,
+        session: Session,
+        session_factory: sessionmaker[Session],
+        xero: XeroAccounting,
+        clock: Clock,
+    ) -> None:
+        self._session = session
+        self._session_factory = session_factory
+        self._xero = xero
+        self._clock = clock
+        self._invoices = InvoiceRepository(session)
+
+    def send(self, invoice: PrecoroInvoice) -> IntegrationAttempt:
+        with invoice_lock(self._session_factory, invoice.id) as acquired:
+            if not acquired:
+                raise SendInProgressError(f"Invoice {invoice.id} is being sent right now")
+            integration, attempt = self._start(invoice)
+            try:
+                bill = self._build_bill(invoice, integration)
+                result = self._deliver(invoice, bill, integration, attempt)
+            except AppError as exc:
+                self._finish_failed(integration, attempt, exc)
+                raise
+            self._finish_sent(integration, attempt, result)
+            return attempt
+
+    def _start(self, invoice: PrecoroInvoice) -> tuple[InvoiceIntegration, IntegrationAttempt]:
+        connection = ConnectionRepository(self._session).get()
+        if connection is None:
+            raise NotConnectedError()
+        integration = self._invoices.get(invoice.id)
+        if integration is None:
+            integration = InvoiceIntegration(
+                precoro_invoice_id=invoice.id, tenant_id=connection.tenant_id
+            )
+        elif integration.xero_invoice_id is None:
+            integration.tenant_id = connection.tenant_id
+        integration.status = IntegrationStatus.PENDING
+        self._invoices.add(integration)
+
+        linked = integration.xero_invoice_id is not None
+        attempt = IntegrationAttempt(
+            id=uuid4(),
+            precoro_invoice_id=invoice.id,
+            action=AttemptAction.UPDATE if linked else AttemptAction.CREATE,
+            outcome=AttemptOutcome.PENDING,
+            xero_invoice_id=integration.xero_invoice_id,
+            expected_total=invoice.sum,
+            created_at=self._clock.now(),
+        )
+        self._invoices.add(attempt)
+        self._session.commit()
+        return integration, attempt
+
+    def _build_bill(
+        self, invoice: PrecoroInvoice, integration: InvoiceIntegration
+    ) -> dict[str, Any]:
+        """Translate Precoro's IDs into Xero's, or report everything that is missing at once."""
+        tenant_id = self._xero.tenant_id
+        if integration.tenant_id != tenant_id:
+            raise BillConflictError(
+                f"Invoice {invoice.id} is linked to a bill in another Xero organisation"
+            )
+        problems = []
+
+        supplier = SupplierRepository(self._session).get(tenant_id, invoice.supplier_id)
+        if supplier is None:
+            problems.append(f"supplier {invoice.supplier_id} is not imported")
+        elif not supplier.is_active:
+            problems.append(f"supplier {supplier.id} ({supplier.name}) is archived in Xero")
+
+        field = CHART_OF_ACCOUNTS_FIELD_ID
+        options = {o.id: o for o in OptionRepository(self._session).list_all(tenant_id, field)}
+        account_ids: list[UUID] = []
+        for item in invoice.items:
+            line = f"line {item.id} ({item.name})"
+            option_id = item.option_id(field)
+            option = options.get(option_id) if option_id is not None else None
+            if option_id is None:
+                problems.append(f"{line}: no option of field {field} is chosen")
+            elif option is None:
+                problems.append(f"{line}: option {option_id} of field {field} is not imported")
+            elif not option.is_active:
+                problems.append(
+                    f"{line}: option {option_id} of field {field} ({option.name})"
+                    " is no longer an active expense account in Xero"
+                )
+            else:
+                account_ids.append(option.xero_account_id)
+
+        if supplier is None or problems:
+            raise MissingMappingsError(problems)
+        return to_bill(invoice, supplier.xero_contact_id, account_ids)
+
+    def _deliver(
+        self,
+        invoice: PrecoroInvoice,
+        bill: dict[str, Any],
+        integration: InvoiceIntegration,
+        attempt: IntegrationAttempt,
+    ) -> XeroInvoice:
+        self._session.commit()  # don't keep a transaction open while waiting for Xero
+        if integration.xero_invoice_id is None:
+            found = self._find_bill(invoice, UUID(bill["Contact"]["ContactID"]))
+            if found is not None:
+                attempt.action = AttemptAction.UPDATE
+                attempt.xero_invoice_id = integration.xero_invoice_id = found
+        if integration.xero_invoice_id is not None:
+            bill = {"InvoiceID": str(integration.xero_invoice_id), **bill}
+        attempt.request_payload = bill
+        self._session.commit()
+        return self._xero.save_bill(bill, idempotency_key=str(attempt.id))
+
+    def _find_bill(self, invoice: PrecoroInvoice, contact_id: UUID) -> UUID | None:
+        """The bill an earlier send may have created without the app learning about it.
+
+        It is ours only if its Url is the invoice's own. Another bill with the same number and
+        supplier may be the accountant's: neither overwritten nor doubled, the user decides.
+        """
+        number = bill_number(invoice)
+        found = self._xero.find_bills(number, contact_id)
+        if not found:
+            return None
+        ours = [bill for bill in found if invoice.url and bill.url == invoice.url]
+        if len(ours) == 1:
+            return ours[0].invoice_id
+        reason = (
+            "several of them link to this invoice"
+            if ours
+            else "none of them links to this invoice, so they may have been entered by hand"
+        )
+        raise BillConflictError(
+            f"Xero already has bills with number {number} for this supplier, and {reason}. "
+            "Void the extra bill or change its number in Xero, then send the invoice again",
+            details=[
+                f"bill {b.invoice_id}: {b.status}, total {b.total}, url {b.url}" for b in found
+            ],
+        )
+
+    def _finish_sent(
+        self, integration: InvoiceIntegration, attempt: IntegrationAttempt, bill: XeroInvoice
+    ) -> None:
+        integration.status = IntegrationStatus.INTEGRATED
+        integration.xero_invoice_id = attempt.xero_invoice_id = bill.invoice_id
+        attempt.outcome = AttemptOutcome.SUCCESS
+        attempt.xero_total = bill.total
+        if bill.total != attempt.expected_total:
+            attempt.messages = [
+                f"Xero's total {bill.total} differs from Precoro's sum {attempt.expected_total}"
+            ]
+        self._finish(attempt)
+
+    def _finish_failed(
+        self, integration: InvoiceIntegration, attempt: IntegrationAttempt, error: AppError
+    ) -> None:
+        # Forget half-made changes, then record the failure. The link to the bill stays.
+        self._session.rollback()
+        integration.status = IntegrationStatus.FAILED
+        attempt.outcome = AttemptOutcome.FAILED
+        messages = [error.message, *(d for d in error.details if isinstance(d, str))]
+        if isinstance(error, XeroRejectedError):
+            messages = error.messages
+            attempt.xero_response = error.response_body
+        elif isinstance(error, XeroUnavailableError) and attempt.request_payload:
+            messages.append(
+                "The bill may have been saved in Xero; sending the invoice again will find it"
+            )
+        attempt.messages = messages
+        self._finish(attempt)
+
+    def _finish(self, attempt: IntegrationAttempt) -> None:
+        attempt.finished_at = self._clock.now()
+        self._session.commit()

@@ -1,0 +1,35 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.models import IntegrationAttempt, InvoiceIntegration
+
+
+class InvoiceRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get(self, invoice_id: int) -> InvoiceIntegration | None:
+        return self._session.get(InvoiceIntegration, invoice_id)
+
+    def add(self, row: InvoiceIntegration | IntegrationAttempt) -> None:
+        self._session.add(row)
+        self._session.flush()
+
+
+@contextmanager
+def invoice_lock(session_factory: sessionmaker[Session], invoice_id: int) -> Iterator[bool]:
+    """Hold a lock on the invoice while it is being sent; yields False if it is taken.
+
+    An advisory lock in a transaction of its own: a row lock would be released by the first
+    commit of the send, before the call to Xero. If the app crashes, its connection closes
+    and Postgres releases the lock.
+    """
+    with session_factory() as session:
+        acquired = session.scalar(select(func.pg_try_advisory_xact_lock(invoice_id)))
+        try:
+            yield bool(acquired)
+        finally:
+            session.commit()  # ends the transaction, which releases the lock

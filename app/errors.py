@@ -91,6 +91,28 @@ class XeroRejectedError(AppError):
         self.response_body = response_body
 
 
+class MissingMappingsError(AppError):
+    """The invoice refers to something not imported from Xero; nothing was sent."""
+
+    status_code = 422
+    code = "missing_mappings"
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("Nothing was sent to Xero: some data is not imported", details=problems)
+
+
+class BillConflictError(AppError):
+    """It is unsafe to decide which bill in Xero belongs to the invoice."""
+
+    status_code = 409
+    code = "bill_conflict"
+
+
+class SendInProgressError(AppError):
+    status_code = 409
+    code = "send_in_progress"
+
+
 def error_response(
     status_code: int, code: str, message: str, details: list[Any] | None = None
 ) -> JSONResponse:

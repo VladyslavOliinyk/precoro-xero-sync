@@ -2,6 +2,7 @@
 
 import base64
 import json
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
@@ -83,3 +84,14 @@ class XeroAccount(BaseModel):
 
 class AccountsResponse(BaseModel):
     accounts: list[XeroAccount] = Field(alias="Accounts")
+
+
+class XeroInvoice(BaseModel):
+    invoice_id: UUID = Field(alias="InvoiceID")
+    status: str = Field(alias="Status")
+    total: Decimal = Field(alias="Total")
+    url: OptionalText = Field(alias="Url", default=None)
+
+
+class InvoicesResponse(BaseModel):
+    invoices: list[XeroInvoice] = Field(alias="Invoices")
