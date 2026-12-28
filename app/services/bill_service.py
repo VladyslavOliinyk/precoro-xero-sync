@@ -247,7 +247,7 @@ class BillService:
         outcome_known = isinstance(error, AppError) and not isinstance(error, XeroUnavailableError)
         if attempt.request_payload and not outcome_known:
             messages.append(
-                "The bill may have been saved in Xero; sending the invoice again won't double it"
+                "The bill may have been saved in Xero; send the invoice again to find and update it"
             )
 
         integration.status = IntegrationStatus.FAILED
