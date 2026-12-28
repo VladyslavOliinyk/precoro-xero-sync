@@ -84,10 +84,7 @@ class SupplierService:
             contact = contacts.get(supplier.xero_contact_id)
             # Archived or gone in Xero: kept, since invoices may refer to it, but inactive.
             fields = _supplier_fields(contact) if contact else {"is_active": False}
-            changed = {k: v for k, v in fields.items() if getattr(supplier, k) != v}
-            for name, value in changed.items():
-                setattr(supplier, name, value)
-            if changed:
+            if supplier.update_from(**fields):
                 updated.append(supplier)
         self._session.commit()
         return RefreshResult(updated=updated, unchanged=len(suppliers) - len(updated))

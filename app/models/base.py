@@ -20,6 +20,13 @@ class Base(DeclarativeBase):
     # Every datetime column is timestamptz: naive datetimes are a classic source of bugs.
     type_annotation_map: ClassVar[dict[Any, Any]] = {datetime: DateTime(timezone=True)}
 
+    def update_from(self, **values: object) -> bool:
+        """Set the given columns; return whether anything really changed."""
+        changed = {name: v for name, v in values.items() if getattr(self, name) != v}
+        for name, value in changed.items():
+            setattr(self, name, value)
+        return bool(changed)
+
 
 def db_enum(enum_cls: type[StrEnum], name: str) -> Enum:
     """A native Postgres enum that stores the enum *values* ("connected"), not member names."""

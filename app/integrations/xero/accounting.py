@@ -4,7 +4,12 @@ from collections.abc import Sequence
 from uuid import UUID
 
 from app.integrations.xero.client import XeroClient
-from app.integrations.xero.schemas import ContactsPage, XeroContact
+from app.integrations.xero.schemas import (
+    AccountsResponse,
+    ContactsPage,
+    XeroAccount,
+    XeroContact,
+)
 
 CONTACTS_PAGE_SIZE = 100
 
@@ -46,3 +51,7 @@ class XeroAccounting:
             )
             contacts += ContactsPage.model_validate(body).contacts
         return contacts
+
+    def list_accounts(self) -> list[XeroAccount]:
+        """The whole chart of accounts: Xero doesn't page it."""
+        return AccountsResponse.model_validate(self._client.get("Accounts")).accounts

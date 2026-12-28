@@ -67,3 +67,19 @@ class Pagination(BaseModel):
 class ContactsPage(BaseModel):
     contacts: list[XeroContact] = Field(alias="Contacts")
     pagination: Pagination
+
+
+class XeroAccount(BaseModel):
+    account_id: UUID = Field(alias="AccountID")
+    code: OptionalText = Field(alias="Code", default=None)
+    name: str = Field(alias="Name")
+    account_class: str = Field(alias="Class")
+    status: str = Field(alias="Status")
+
+    @property
+    def is_active_expense(self) -> bool:
+        return self.account_class == "EXPENSE" and self.status == "ACTIVE"
+
+
+class AccountsResponse(BaseModel):
+    accounts: list[XeroAccount] = Field(alias="Accounts")

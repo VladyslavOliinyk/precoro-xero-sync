@@ -1,0 +1,73 @@
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from sqlalchemy.orm import Session
+
+from app.integrations.xero.accounting import XeroAccounting
+from app.models import CHART_OF_ACCOUNTS_FIELD_ID, CustomFieldOption
+from app.repositories.connection_repository import ConnectionRepository
+from app.repositories.option_repository import OptionRepository
+
+
+@dataclass(frozen=True)
+class OptionsImportResult:
+    created: Sequence[CustomFieldOption]
+    updated: Sequence[CustomFieldOption]
+    unchanged: int
+
+
+class AccountService:
+    """Keeps Xero's expense accounts as options of Precoro's Chart of accounts field."""
+
+    def __init__(self, session: Session, xero: XeroAccounting) -> None:
+        self._session = session
+        self._options = OptionRepository(session)
+        self._xero = xero
+
+    def list_options(self) -> Sequence[CustomFieldOption]:
+        """Options of the current organisation; available after a disconnect too."""
+        connection = ConnectionRepository(self._session).get()
+        if connection is None:
+            return []
+        return self._options.list_all(connection.tenant_id, CHART_OF_ACCOUNTS_FIELD_ID)
+
+    def import_options(self) -> OptionsImportResult:
+        """Add new accounts, update known ones, deactivate those no longer available."""
+        tenant_id = self._xero.tenant_id
+        accounts = {
+            account.account_id: account
+            for account in self._xero.list_accounts()
+            if account.is_active_expense
+        }
+
+        existing = self._options.list_all(tenant_id, CHART_OF_ACCOUNTS_FIELD_ID)
+        updated = []
+        for option in existing:
+            account = accounts.pop(option.xero_account_id, None)
+            # Archived, deleted or no longer an expense account: kept, since invoices may
+            # refer to the option, but a bill can't use it.
+            changed = (
+                option.update_from(code=account.code, name=account.name, is_active=True)
+                if account
+                else option.update_from(is_active=False)
+            )
+            if changed:
+                updated.append(option)
+
+        created = self._options.add_missing(
+            [
+                {
+                    "tenant_id": tenant_id,
+                    "custom_field_id": CHART_OF_ACCOUNTS_FIELD_ID,
+                    "xero_account_id": account.account_id,
+                    "code": account.code,
+                    "name": account.name,
+                    "is_active": True,
+                }
+                for account in accounts.values()  # only the ones without an option are left
+            ]
+        )
+        self._session.commit()
+        return OptionsImportResult(
+            created=created, updated=updated, unchanged=len(existing) - len(updated)
+        )

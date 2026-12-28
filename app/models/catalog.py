@@ -11,6 +11,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
 
+# ID of the Chart of accounts custom field in Precoro.
+CHART_OF_ACCOUNTS_FIELD_ID = 12
+
 
 class Supplier(Base, TimestampMixin):
     __tablename__ = "suppliers"

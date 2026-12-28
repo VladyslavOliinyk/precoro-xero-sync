@@ -19,6 +19,7 @@ from app.integrations.xero.client import XeroClient
 from app.integrations.xero.oauth import XeroOAuthClient
 from app.integrations.xero.token_store import TokenStore
 from app.security import TokenCipher
+from app.services.account_service import AccountService
 from app.services.connection_service import ConnectionService
 from app.services.supplier_service import SupplierService
 
@@ -128,3 +129,10 @@ def get_supplier_service(session: SessionDep, xero: XeroDep) -> SupplierService:
 
 
 SupplierServiceDep = Annotated[SupplierService, Depends(get_supplier_service)]
+
+
+def get_account_service(session: SessionDep, xero: XeroDep) -> AccountService:
+    return AccountService(session, xero)
+
+
+AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
