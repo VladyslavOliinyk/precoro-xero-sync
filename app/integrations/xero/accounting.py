@@ -75,6 +75,10 @@ class XeroAccounting:
         )
         return InvoicesResponse.model_validate(body).invoices
 
+    def get_bill(self, bill_id: UUID) -> XeroInvoice:
+        body = self._client.get(f"Invoices/{bill_id}")
+        return InvoicesResponse.model_validate(body).invoices[0]
+
     def save_bill(self, bill: dict[str, Any], idempotency_key: str) -> XeroInvoice:
         """Create the bill, or update it if it has an InvoiceID; its lines are replaced."""
         # unitdp=4: by default Xero rounds unit prices to 2 decimal places.

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -5,7 +6,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, Field
 
-from app.models import AttemptAction, IntegrationAttempt, IntegrationStatus
+from app.models import (
+    AttemptAction,
+    AttemptOutcome,
+    IntegrationAttempt,
+    IntegrationStatus,
+    InvoiceIntegration,
+)
 
 
 def _refuse_float(value: Any) -> Any:
@@ -75,3 +82,55 @@ class SendInvoiceResponse(BaseModel):
             warnings=attempt.messages,
             sent_at=attempt.created_at,
         )
+
+
+class AttemptResponse(BaseModel):
+    id: UUID
+    action: AttemptAction
+    # "pending" means the attempt is in progress, or was interrupted by a crash.
+    outcome: AttemptOutcome
+    xero_invoice_id: UUID | None
+    messages: list[str]
+    precoro_total: str | None
+    xero_total: str | None
+    created_at: datetime
+    finished_at: datetime | None
+
+    @classmethod
+    def from_attempt(cls, attempt: IntegrationAttempt) -> "AttemptResponse":
+        return cls(
+            id=attempt.id,
+            action=attempt.action,
+            outcome=attempt.outcome,
+            xero_invoice_id=attempt.xero_invoice_id,
+            messages=attempt.messages,
+            precoro_total=_text(attempt.expected_total),
+            xero_total=_text(attempt.xero_total),
+            created_at=attempt.created_at,
+            finished_at=attempt.finished_at,
+        )
+
+
+class InvoiceIntegrationResponse(BaseModel):
+    invoice_id: int
+    status: IntegrationStatus | Literal["not_integrated"]
+    xero_invoice_id: UUID | None
+    attempts: list[AttemptResponse]
+
+    @classmethod
+    def build(
+        cls,
+        invoice_id: int,
+        integration: InvoiceIntegration | None,
+        attempts: Sequence[IntegrationAttempt],
+    ) -> "InvoiceIntegrationResponse":
+        return cls(
+            invoice_id=invoice_id,
+            status=integration.status if integration else "not_integrated",
+            xero_invoice_id=integration.xero_invoice_id if integration else None,
+            attempts=[AttemptResponse.from_attempt(attempt) for attempt in attempts],
+        )
+
+
+def _text(amount: Decimal | None) -> str | None:
+    return None if amount is None else str(amount)

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -64,6 +65,12 @@ class BillService:
                 raise
             self._finish_sent(integration, attempt, result)
             return attempt
+
+    def get_history(
+        self, invoice_id: int
+    ) -> tuple[InvoiceIntegration | None, Sequence[IntegrationAttempt]]:
+        """The invoice's current state (None if it was never sent) and its attempts."""
+        return self._invoices.get(invoice_id), self._invoices.list_attempts(invoice_id)
 
     def _start(self, invoice: PrecoroInvoice) -> tuple[InvoiceIntegration, IntegrationAttempt]:
         connection = ConnectionRepository(self._session).get()
@@ -150,7 +157,37 @@ class BillService:
             bill = {"InvoiceID": str(integration.xero_invoice_id), **bill}
         attempt.request_payload = bill
         self._session.commit()
-        return self._xero.save_bill(bill, idempotency_key=str(attempt.id))
+        try:
+            return self._xero.save_bill(bill, idempotency_key=str(attempt.id))
+        except XeroRejectedError as refusal:
+            if integration.xero_invoice_id is None:
+                raise
+            raise self._explain_refusal(integration.xero_invoice_id, refusal) from refusal
+
+    def _explain_refusal(self, bill_id: UUID, refusal: XeroRejectedError) -> XeroRejectedError:
+        """Add the reason to Xero's messages if the bill was voided or paid in Xero.
+
+        Checked only after a refusal: Xero does accept some changes to a paid bill, so it is
+        for Xero to decide, and a normal update needs no extra request.
+        """
+        try:
+            bill = self._xero.get_bill(bill_id)
+        except AppError:
+            return refusal  # the original refusal matters more than the failed lookup
+        if bill.status in ("VOIDED", "DELETED"):
+            reason = (
+                f"Bill {bill_id} was {bill.status.lower()} in Xero and can't be updated. "
+                "No new bill was created: if the invoice still has to be paid, "
+                "add a bill in Xero by hand"
+            )
+        elif bill.amount_paid or bill.amount_credited:
+            reason = (
+                f"Bill {bill_id} already has payments or credits in Xero, "
+                "which limits what can be changed"
+            )
+        else:
+            return refusal
+        return XeroRejectedError([reason, *refusal.messages], refusal.response_body)
 
     def _find_bill(self, invoice: PrecoroInvoice, contact_id: UUID) -> UUID | None:
         """The bill an earlier send may have created without the app learning about it.
@@ -204,7 +241,7 @@ class BillService:
             attempt.xero_response = error.response_body
         elif isinstance(error, XeroUnavailableError) and attempt.request_payload:
             messages.append(
-                "The bill may have been saved in Xero; sending the invoice again will find it"
+                "The bill may have been saved in Xero; sending the invoice again won't double it"
             )
         attempt.messages = messages
         self._finish(attempt)

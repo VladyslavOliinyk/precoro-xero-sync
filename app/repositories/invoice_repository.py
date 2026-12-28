@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 
 from sqlalchemy import func, select
@@ -13,6 +13,14 @@ class InvoiceRepository:
 
     def get(self, invoice_id: int) -> InvoiceIntegration | None:
         return self._session.get(InvoiceIntegration, invoice_id)
+
+    def list_attempts(self, invoice_id: int) -> Sequence[IntegrationAttempt]:
+        """Every attempt to send the invoice, newest first."""
+        return self._session.scalars(
+            select(IntegrationAttempt)
+            .where(IntegrationAttempt.precoro_invoice_id == invoice_id)
+            .order_by(IntegrationAttempt.created_at.desc())
+        ).all()
 
     def add(self, row: InvoiceIntegration | IntegrationAttempt) -> None:
         self._session.add(row)

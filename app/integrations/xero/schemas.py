@@ -91,6 +91,8 @@ class XeroInvoice(BaseModel):
     status: str = Field(alias="Status")
     total: Decimal = Field(alias="Total")
     url: OptionalText = Field(alias="Url", default=None)
+    amount_paid: Decimal = Field(alias="AmountPaid", default=Decimal(0))
+    amount_credited: Decimal = Field(alias="AmountCredited", default=Decimal(0))
 
 
 class InvoicesResponse(BaseModel):

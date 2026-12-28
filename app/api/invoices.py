@@ -8,7 +8,7 @@ from app.errors import (
     SendInProgressError,
     error_responses,
 )
-from app.schemas.invoices import PrecoroInvoice, SendInvoiceResponse
+from app.schemas.invoices import InvoiceIntegrationResponse, PrecoroInvoice, SendInvoiceResponse
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
 
@@ -25,3 +25,9 @@ router = APIRouter(prefix="/invoices", tags=["invoices"])
 )
 def send_invoice(invoice: PrecoroInvoice, service: BillServiceDep) -> SendInvoiceResponse:
     return SendInvoiceResponse.from_attempt(service.send(invoice))
+
+
+@router.get("/{invoice_id}/integration", responses=error_responses(validates_input=True))
+def get_integration(invoice_id: int, service: BillServiceDep) -> InvoiceIntegrationResponse:
+    integration, attempts = service.get_history(invoice_id)
+    return InvoiceIntegrationResponse.build(invoice_id, integration, attempts)
