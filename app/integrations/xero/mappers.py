@@ -36,6 +36,20 @@ def to_bill(
     return bill
 
 
+def with_bill_id(payload: dict[str, Any], bill_id: UUID) -> dict[str, Any]:
+    """The same payload, but updating an existing bill instead of creating one."""
+    return {"InvoiceID": str(bill_id), **payload}
+
+
+def bill_key(payload: dict[str, Any]) -> tuple[str, UUID]:
+    """The number and contact to search for the bill by."""
+    return payload["InvoiceNumber"], UUID(payload["Contact"]["ContactID"])
+
+
+def bill_url(payload: dict[str, Any]) -> str | None:
+    return payload.get("Url")
+
+
 def _to_line(item: PrecoroItem, account_id: UUID) -> dict[str, str]:
     return {
         "Description": f"{item.name}\n{item.description}" if item.description else item.name,

@@ -94,6 +94,15 @@ class XeroInvoice(BaseModel):
     amount_paid: Decimal = Field(alias="AmountPaid", default=Decimal(0))
     amount_credited: Decimal = Field(alias="AmountCredited", default=Decimal(0))
 
+    @property
+    def is_cancelled(self) -> bool:
+        """Voided (an approved bill) or deleted (a draft); Xero refuses to update either."""
+        return self.status in ("VOIDED", "DELETED")
+
+    @property
+    def has_payments(self) -> bool:
+        return bool(self.amount_paid or self.amount_credited)
+
 
 class InvoicesResponse(BaseModel):
     invoices: list[XeroInvoice] = Field(alias="Invoices")

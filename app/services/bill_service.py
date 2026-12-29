@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,7 +15,7 @@ from app.errors import (
     XeroUnavailableError,
 )
 from app.integrations.xero.accounting import XeroAccounting
-from app.integrations.xero.mappers import to_bill
+from app.integrations.xero.mappers import bill_key, bill_url, to_bill, with_bill_id
 from app.integrations.xero.schemas import XeroInvoice
 from app.models import (
     CHART_OF_ACCOUNTS_FIELD_ID,
@@ -58,12 +58,12 @@ class BillService:
                 raise SendInProgressError(f"Invoice {invoice.id} is being sent right now")
             integration, attempt = self._start(invoice)
             try:
-                bill = self._build_bill(invoice, integration)
-                result = self._deliver(invoice, bill, integration, attempt)
+                payload = self._build_payload(invoice, integration)
+                bill = self._deliver(invoice, payload, integration, attempt)
             except Exception as exc:  # any failure must leave a reason in the history
                 self._finish_failed(integration, attempt, exc)
                 raise
-            self._finish_sent(integration, attempt, result)
+            self._finish_sent(integration, attempt, bill)
             return attempt
 
     def get_history(
@@ -96,7 +96,7 @@ class BillService:
         self._session.commit()
         return integration, attempt
 
-    def _build_bill(
+    def _build_payload(
         self, invoice: PrecoroInvoice, integration: InvoiceIntegration
     ) -> dict[str, Any]:
         """Translate Precoro's IDs into Xero's, or report everything that is missing at once."""
@@ -139,21 +139,21 @@ class BillService:
     def _deliver(
         self,
         invoice: PrecoroInvoice,
-        bill: dict[str, Any],
+        payload: dict[str, Any],
         integration: InvoiceIntegration,
         attempt: IntegrationAttempt,
     ) -> XeroInvoice:
         if integration.xero_invoice_id is None:
-            found = self._find_bill(invoice.id, bill)
-            if found is not None:
+            bill_id = self._find_bill(invoice.id, payload)
+            if bill_id is not None:
                 attempt.action = AttemptAction.UPDATE
-                attempt.xero_invoice_id = integration.xero_invoice_id = found
+                attempt.xero_invoice_id = integration.xero_invoice_id = bill_id
         if integration.xero_invoice_id is not None:
-            bill = {"InvoiceID": str(integration.xero_invoice_id), **bill}
-        attempt.request_payload = bill
+            payload = with_bill_id(payload, integration.xero_invoice_id)
+        attempt.request_payload = payload
         self._session.commit()
         try:
-            return self._xero.save_bill(bill, idempotency_key=str(attempt.id))
+            return self._xero.save_bill(payload, idempotency_key=str(attempt.id))
         except XeroRejectedError as refusal:
             if integration.xero_invoice_id is None:
                 raise
@@ -169,13 +169,13 @@ class BillService:
             bill = self._xero.get_bill(bill_id)
         except AppError:
             return refusal  # the original refusal matters more than the failed lookup
-        if bill.status in ("VOIDED", "DELETED"):
+        if bill.is_cancelled:
             reason = (
                 f"Bill {bill_id} was {bill.status.lower()} in Xero and can't be updated. "
                 "No new bill was created: if the invoice still has to be paid, "
                 "add a bill in Xero by hand"
             )
-        elif bill.amount_paid or bill.amount_credited:
+        elif bill.has_payments:
             reason = (
                 f"Bill {bill_id} already has payments or credits in Xero, "
                 "which limits what can be changed"
@@ -184,7 +184,7 @@ class BillService:
             return refusal
         return XeroRejectedError([reason, *refusal.messages], refusal.response_body)
 
-    def _find_bill(self, invoice_id: int, bill: dict[str, Any]) -> UUID | None:
+    def _find_bill(self, invoice_id: int, payload: dict[str, Any]) -> UUID | None:
         """The bill an earlier send may have created without the app learning about it.
 
         Searched by what the earlier attempts sent as well: the invoice's number or supplier
@@ -194,32 +194,20 @@ class BillService:
         """
         earlier = [a.request_payload for a in self._invoices.list_attempts(invoice_id)]
         self._session.commit()  # don't keep a transaction open while waiting for Xero
-        sent = [bill, *(payload for payload in earlier if payload)]
-        urls = {b["Url"] for b in sent if "Url" in b}
-        searches = dict.fromkeys((b["InvoiceNumber"], b["Contact"]["ContactID"]) for b in sent)
+        sent = [payload, *(p for p in earlier if p)]
+        urls = {url for p in sent if (url := bill_url(p))}
+        keys = dict.fromkeys(bill_key(p) for p in sent)  # unique, in order
 
         found: dict[UUID, XeroInvoice] = {}
-        for number, contact_id in searches:
-            found |= {b.invoice_id: b for b in self._xero.find_bills(number, UUID(contact_id))}
+        for number, contact_id in keys:
+            found |= {b.invoice_id: b for b in self._xero.find_bills(number, contact_id)}
         if not found:
             return None
         ours = [b.invoice_id for b in found.values() if b.url in urls]
         if len(ours) == 1:
             return ours[0]
-        reason = (
-            "several of them link to this invoice"
-            if ours
-            else "none of them links to this invoice, so they may have been entered by hand"
-        )
-        numbers = ", ".join(dict.fromkeys(number for number, _ in searches))
-        raise BillConflictError(
-            f"Xero already has bills with number {numbers} for this supplier, and {reason}. "
-            "Void the extra bill or change its number in Xero, then send the invoice again",
-            details=[
-                f"bill {b.invoice_id}: {b.status}, total {b.total}, url {b.url}"
-                for b in found.values()
-            ],
-        )
+        numbers = dict.fromkeys(number for number, _ in keys)
+        raise _unclear_bills_error(numbers, found.values(), several_are_ours=bool(ours))
 
     def _finish_sent(
         self, integration: InvoiceIntegration, attempt: IntegrationAttempt, bill: XeroInvoice
@@ -260,3 +248,18 @@ class BillService:
     def _finish(self, attempt: IntegrationAttempt) -> None:
         attempt.finished_at = self._clock.now()
         self._session.commit()
+
+
+def _unclear_bills_error(
+    numbers: Collection[str], bills: Collection[XeroInvoice], *, several_are_ours: bool
+) -> BillConflictError:
+    reason = (
+        "several of them link to this invoice"
+        if several_are_ours
+        else "none of them links to this invoice, so they may have been entered by hand"
+    )
+    return BillConflictError(
+        f"Xero already has bills with number {', '.join(numbers)} for this supplier, and {reason}. "
+        "Void the extra bill or change its number in Xero, then send the invoice again",
+        details=[f"bill {b.invoice_id}: {b.status}, total {b.total}, url {b.url}" for b in bills],
+    )
