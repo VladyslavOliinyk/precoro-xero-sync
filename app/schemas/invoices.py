@@ -60,6 +60,7 @@ class PrecoroInvoice(BaseModel):
     issue_date: date
     due_date: date
     url: str | None = None
+    tax_sum: ExactDecimal = Decimal(0)
     sum: ExactDecimal
     items: list[PrecoroItem] = Field(min_length=1)
 

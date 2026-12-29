@@ -11,6 +11,7 @@ from app.errors import (
     BillConflictError,
     MissingMappingsError,
     SendInProgressError,
+    TaxesNotSupportedError,
     XeroRejectedError,
     XeroUnavailableError,
 )
@@ -112,6 +113,8 @@ class BillService:
             raise BillConflictError(
                 f"Invoice {invoice.id} is linked to a bill in another Xero organisation"
             )
+        if invoice.tax_sum:  # an approved bill without the tax would be underpaid
+            raise TaxesNotSupportedError(invoice.tax_sum)
         problems: list[str] = []
 
         supplier = SupplierRepository(self._session).get(tenant_id, invoice.supplier_id)

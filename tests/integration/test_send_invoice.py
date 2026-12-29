@@ -140,6 +140,25 @@ def test_missing_supplier_and_accounts_are_all_named_and_nothing_is_sent(
     assert _attempts(session)[0].request_payload is None
 
 
+def test_invoice_with_taxes_is_refused_and_nothing_is_sent(
+    client: TestClient, session: Session, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    # No Xero route is mocked: any call to Xero would fail the test.
+    invoice.update(tax_sum="257.50", sum="1545.00")
+
+    response = client.post("/invoices/send", json=invoice)
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "taxes_not_supported"
+    assert "257.50" in error["message"]
+    assert _integration(session).status is IntegrationStatus.FAILED
+    attempt = _attempts(session)[0]
+    assert attempt.outcome is AttemptOutcome.FAILED
+    assert attempt.messages == [error["message"]]
+    assert attempt.request_payload is None
+
+
 def test_archived_supplier_and_account_are_refused(
     client: TestClient,
     session: Session,

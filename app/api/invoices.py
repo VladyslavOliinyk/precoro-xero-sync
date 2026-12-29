@@ -6,6 +6,7 @@ from app.errors import (
     BillConflictError,
     MissingMappingsError,
     SendInProgressError,
+    TaxesNotSupportedError,
     TooManySendsError,
     error_responses,
 )
@@ -24,6 +25,7 @@ router = APIRouter(prefix="/invoices", tags=["invoices"])
     responses=error_responses(
         *XERO_ERRORS,
         MissingMappingsError,
+        TaxesNotSupportedError,
         BillConflictError,
         SendInProgressError,
         TooManySendsError,

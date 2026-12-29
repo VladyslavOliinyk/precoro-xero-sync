@@ -5,6 +5,7 @@ Every error response looks like:
 """
 
 import logging
+from decimal import Decimal
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -124,6 +125,19 @@ class MissingMappingsError(AppError):
 
     def __init__(self, problems: list[str]) -> None:
         super().__init__("Nothing was sent to Xero: some data is not imported", details=problems)
+
+
+class TaxesNotSupportedError(AppError):
+    """The bill would be created without the invoice's taxes; nothing was sent."""
+
+    status_code = 422
+    code = "taxes_not_supported"
+
+    def __init__(self, tax_sum: Decimal) -> None:
+        super().__init__(
+            f"Nothing was sent to Xero: the invoice has taxes ({tax_sum}), "
+            "and the app sends only bills without them"
+        )
 
 
 class BillConflictError(AppError):

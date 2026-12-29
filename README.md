@@ -222,6 +222,7 @@ The history has a new **Edited** entry on the same bill:
 - **Lines refer to the account by `AccountID`,** not by its code, which can be changed or reused in Xero.
 - **All problems at once:** every missing supplier, option or account is listed in one answer, and the refusal is kept in the history.
 - **Amounts** are accepted as strings and stay `Decimal` or strings all the way. A total that differs from `sum` is a warning, not a failure: the bill does exist.
+- **An invoice with taxes isn't sent.** Taxes are out of this task, and a bill without them would be approved for a smaller amount. If `tax_sum` isn't zero, the answer is 422 `taxes_not_supported`, and the refusal is kept in the history.
 - **A voided bill is not re-created.** The accountant voided it on purpose, and a second bill could be paid twice. The send fails with that explanation, next to Xero's own message, and the link to the bill stays. Xero's refusal doesn't say the bill was voided, so the app reads the bill to find out. The same happens if the bill was voided before the app learned its ID: the search includes voided bills and recognises ours by its `Url`. Without a `url` in the invoice it can't be recognised, and a new bill is created.
 - **A paid bill** is left for Xero to decide: it still allows some changes, such as a description. If it refuses, the answer explains why. I covered this with tests only, not in the Demo Company.
 - **`note` isn't sent:** Xero documents `Reference` for sales invoices only.
