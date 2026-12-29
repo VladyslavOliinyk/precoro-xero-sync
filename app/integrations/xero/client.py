@@ -68,6 +68,7 @@ class XeroClient:
         body: Any = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
+        """Send the request until Xero answers it or repeating makes no sense."""
         retries = 0
         refreshed = False
         while True:
@@ -88,40 +89,40 @@ class XeroClient:
                 wait = _backoff(retries)
                 reason = type(exc).__name__
             else:
-                status = response.status_code
                 _log_response(method, path, response)
-                if status < 400:
+                if response.status_code < 400:
                     return _parse(response)
-                if status == 401 and not refreshed:
+                if response.status_code == 401 and not refreshed:  # once, so it can't loop
                     refreshed = True
                     self._tokens.refresh(access.token)
                     continue
-                if status == 403 and _error_body(response).get("Detail") == (
-                    "AuthenticationUnsuccessful"
-                ):
-                    # The user removed the app in Xero: the token is valid, the access is gone.
+                if _is_access_withdrawn(response):
                     self._tokens.disconnect(access.token)
                     raise NotConnectedError()
-                if status == 429:
-                    wait = self._rate_limit_wait(response, retries)
-                elif status >= 500:
-                    # A failed POST isn't repeated: Xero returns the cached error for the same
-                    # key, and a new key could create a duplicate.
-                    if method != "GET" or retries >= self._max_retries:
-                        raise XeroUnavailableError(
-                            f"Xero failed to process the request (HTTP {status}), try again later"
-                        )
-                    wait = _backoff(retries)
-                else:
-                    error = _error_body(response)
-                    raise XeroRejectedError(_error_messages(error, status), response_body=error)
-                reason = f"HTTP {status}"
+                wait = self._wait_before_retry(method, response, retries)
+                reason = f"HTTP {response.status_code}"
 
             retries += 1
             logger.warning(
                 "Xero %s %s: %s, retry %d in %.1f s", method, path, reason, retries, wait
             )
             self._sleep(wait)
+
+    def _wait_before_retry(self, method: str, response: httpx.Response, retries: int) -> float:
+        """Seconds to wait before repeating a failed request; raises if it must not be repeated."""
+        status = response.status_code
+        if status == 429:
+            return self._rate_limit_wait(response, retries)
+        if status < 500:
+            error = _error_body(response)
+            raise XeroRejectedError(_error_messages(error, status), response_body=error)
+        # A failed POST isn't repeated: Xero returns the cached error for the same key, and
+        # a new key could create a duplicate.
+        if method != "GET" or retries >= self._max_retries:
+            raise XeroUnavailableError(
+                f"Xero failed to process the request (HTTP {status}), try again later"
+            )
+        return _backoff(retries)
 
     def _rate_limit_wait(self, response: httpx.Response, retries: int) -> float:
         """Seconds to wait; raises if that's too long for a web request (e.g. the daily limit)."""
@@ -143,6 +144,14 @@ def _headers(access: XeroAccess, idempotency_key: str | None) -> dict[str, str]:
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
     return headers
+
+
+def _is_access_withdrawn(response: httpx.Response) -> bool:
+    """The user removed the app in Xero: the token is still valid, but opens nothing."""
+    return (
+        response.status_code == 403
+        and _error_body(response).get("Detail") == "AuthenticationUnsuccessful"
+    )
 
 
 def _parse(response: httpx.Response) -> dict[str, Any]:
