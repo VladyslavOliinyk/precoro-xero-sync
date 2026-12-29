@@ -1,4 +1,4 @@
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -198,22 +198,27 @@ class BillService:
         bill with the same number and supplier may be the accountant's: neither overwritten nor
         doubled, the user decides.
         """
-        earlier = [a.request_payload for a in self._invoices.list_attempts(invoice_id)]
+        attempts = self._invoices.list_attempts(invoice_id)
+        payloads = [payload, *(a.request_payload for a in attempts if a.request_payload)]
         self._session.commit()  # don't keep a transaction open while waiting for Xero
-        sent = [payload, *(p for p in earlier if p)]
-        urls = {url for p in sent if (url := bill_url(p))}
-        keys = dict.fromkeys(bill_key(p) for p in sent)  # unique, in order
 
-        found: dict[UUID, XeroInvoice] = {}
-        for number, contact_id in keys:
-            found |= {b.invoice_id: b for b in self._xero.find_bills(number, contact_id)}
+        found = self._search_bills(payloads)
         if not found:
             return None
-        ours = [b.invoice_id for b in found.values() if b.url in urls]
+        our_urls = {url for p in payloads if (url := bill_url(p))}
+        ours = [bill for bill in found if bill.url in our_urls]
         if len(ours) == 1:
-            return ours[0]
-        numbers = dict.fromkeys(number for number, _ in keys)
-        raise _unclear_bills_error(numbers, found.values(), several_are_ours=bool(ours))
+            return ours[0].invoice_id
+        raise _unclear_bills_error(payloads, found, several_are_ours=bool(ours))
+
+    def _search_bills(self, payloads: Sequence[dict[str, Any]]) -> list[XeroInvoice]:
+        """Xero's bills with the number and supplier of any of the payloads, each bill once."""
+        keys = dict.fromkeys(bill_key(p) for p in payloads)  # unique, in order
+        found: dict[UUID, XeroInvoice] = {}
+        for number, contact_id in keys:
+            for bill in self._xero.find_bills(number, contact_id):
+                found[bill.invoice_id] = bill
+        return list(found.values())
 
     def _finish_sent(
         self, integration: InvoiceIntegration, attempt: IntegrationAttempt, bill: XeroInvoice
@@ -271,15 +276,16 @@ def _option_problem(option_id: int | None, option: CustomFieldOption | None) -> 
 
 
 def _unclear_bills_error(
-    numbers: Collection[str], bills: Collection[XeroInvoice], *, several_are_ours: bool
+    payloads: Sequence[dict[str, Any]], bills: Sequence[XeroInvoice], *, several_are_ours: bool
 ) -> BillConflictError:
+    numbers = ", ".join(dict.fromkeys(bill_key(p)[0] for p in payloads))  # unique, in order
     reason = (
         "several of them link to this invoice"
         if several_are_ours
         else "none of them links to this invoice, so they may have been entered by hand"
     )
     return BillConflictError(
-        f"Xero already has bills with number {', '.join(numbers)} for this supplier, and {reason}. "
+        f"Xero already has bills with number {numbers} for this supplier, and {reason}. "
         "Void the extra bill or change its number in Xero, then send the invoice again",
         details=[f"bill {b.invoice_id}: {b.status}, total {b.total}, url {b.url}" for b in bills],
     )
