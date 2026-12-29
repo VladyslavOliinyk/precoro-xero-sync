@@ -4,7 +4,7 @@ A FastAPI + PostgreSQL app that connects to a Xero organisation, imports its sup
 
 - [How it works](#how-it-works)
 - [Set up and run](#set-up-and-run) · [Tests](#tests) · [Try the whole scenario](#try-the-whole-scenario)
-- [Result in the Demo Company](#result-in-the-demo-company) · [Scenarios](#scenarios)
+- [Result in the Demo Company](#result-in-the-demo-company) · [Scenarios from the task](#scenarios-from-the-task)
 - [Decisions and assumptions](#decisions-and-assumptions) · [Known limitations](#known-limitations)
 - [Questions I would ask the team](#questions-i-would-ask-the-team) · [What I would do next](#what-i-would-do-next)
 - [What if the app crashes right after Xero creates the bill?](#what-if-the-app-crashes-right-after-xero-creates-the-bill)
@@ -22,6 +22,23 @@ flowchart TD
 ```
 
 `app/deps.py` wires everything through `Depends`. Everything specific to Xero is in `integrations/xero`, so another accounting system could be added next to it.
+
+```
+app/
+  api/                 routes
+  services/            business logic and transactions
+  repositories/        database queries
+  integrations/xero/   OAuth, token storage, API client, schemas and mapping
+  models/              SQLAlchemy tables
+  schemas/             request and response bodies, including the Precoro invoice
+alembic/               migrations
+docker/postgres/       creates the test database
+tests/
+  unit/                mapping, settings, error format
+  integration/         endpoints with a real database and a mocked Xero
+  fixtures/            a Precoro invoice and a Xero answer
+screenshots/           the result in the Demo Company
+```
 
 Sending an invoice:
 
@@ -50,7 +67,7 @@ No transaction is open while the app waits for Xero, except the one that holds t
 
 ## Set up and run
 
-You need [uv](https://docs.astral.sh/uv/), Docker, and a free Xero developer account.
+You need Python 3.12 ([uv](https://docs.astral.sh/uv/) downloads it if it's missing), uv, Docker, and a free Xero developer account.
 
 ### 1. Register the Xero app
 
@@ -106,7 +123,7 @@ Use `localhost`, not `127.0.0.1`: the cookie that protects the connection flow i
 2. **Import suppliers.** Take a `contact_id` from `GET /xero/contacts` and send `{"contact_ids": ["..."]}` to `POST /suppliers/import`. Send it again: the contact is in `already_imported`.
 3. **Import accounts** with `POST /custom-fields/12/options/import`.
 4. **Send the invoice.** Copy [`precoro_invoice.json`](tests/fixtures/precoro_invoice.json), put in your `supplier_id` (from `GET /suppliers`) and two `option_id`s (from `GET /custom-fields/12/options`), and send it to `POST /invoices/send`. If your Demo Company isn't in US dollars, change `currency` too.
-5. **Change and send again.** For example, set the first price to `199.90` and `sum` to `1337.50`. The answer says `update`, with the same `xero_invoice_id`.
+5. **Change and send again.** For example, in the first line set `price` to `199.90` and `net_sum` to `999.50`, then set the invoice's own `net_sum` and `sum` to `1337.50`. The answer says `update`, with the same `xero_invoice_id`.
 6. **See the status:** `GET /invoices/73015/integration` has the bill's ID and every attempt, newest first.
 7. **Optional:** rename the contact in Xero and call `POST /suppliers/refresh`; void the bill in Xero and send the invoice again; disconnect with `DELETE /connection`.
 
@@ -147,7 +164,7 @@ The history has a new **Edited** entry on the same bill:
 
 ![History with Created, Approved and Edited](screenshots/5-updated-history.png)
 
-## Scenarios
+## Scenarios from the task
 
 "Seen live" means checked by hand in the Demo Company. Every scenario also has a test.
 
