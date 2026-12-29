@@ -21,7 +21,7 @@ flowchart TD
     xero -->|tokens| db
 ```
 
-`app/deps.py` wires everything through `Depends`. Everything specific to Xero is in `integrations/xero`, so another accounting system could be added next to it.
+`app/deps.py` wires everything through `Depends`. Xero's endpoints, field names and error format stay in `integrations/xero`. `BillService` still depends on its types, though: a second accounting system would need a common interface between the services and the integrations first. I didn't design one from a single example.
 
 ```
 app/
@@ -222,6 +222,8 @@ The history has a new **Edited** entry on the same bill:
 - **Lines refer to the account by `AccountID`,** not by its code, which can be changed or reused in Xero.
 - **All problems at once:** every missing supplier, option or account is listed in one answer, and the refusal is kept in the history.
 - **Amounts** are accepted as strings and stay `Decimal` or strings all the way. A total that differs from `sum` is a warning, not a failure: the bill does exist.
+- **Rounding is Xero's.** The app sends the exact quantity and unit price (Xero keeps up to 4 decimal places of the price), and Xero calculates each line. The lines' own `net_sum` isn't sent or compared, so a different rounding shows up only as a warning about the total.
+- **Currency** goes to Xero as it is in the invoice. The app doesn't check that the organisation uses it or that it matches the supplier's default, and sends no exchange rate.
 - **An invoice with taxes isn't sent.** Taxes are out of this task, and a bill without them would be approved for a smaller amount. If `tax_sum` isn't zero, the answer is 422 `taxes_not_supported`, and the refusal is kept in the history.
 - **A voided bill is not re-created.** The accountant voided it on purpose, and a second bill could be paid twice. The send fails with that explanation, next to Xero's own message, and the link to the bill stays. Xero's refusal doesn't say the bill was voided, so the app reads the bill to find out. The same happens if the bill was voided before the app learned its ID: the search includes voided bills and recognises ours by its `Url`. Without a `url` in the invoice it can't be recognised, and a new bill is created.
 - **A paid bill** is left for Xero to decide: it still allows some changes, such as a description. If it refuses, the answer explains why. I covered this with tests only, not in the Demo Company.
@@ -246,6 +248,11 @@ The history has a new **Edited** entry on the same bill:
 - *Scenario:* the user finishes connecting at the moment another request gets `invalid_grant` for the old token. The new tokens are saved, but the status ends up `disconnected`.
 - *Why it's rare:* both have to happen within the same call to Xero. No data is harmed, and connecting once more fixes it.
 - *In production:* lock the connection's row before saving the new tokens, as the refresh already does.
+
+**4. An older version of an invoice can overwrite a newer one**
+- *Scenario:* an invoice is corrected, and both versions are sent. The older one arrives last, for example after a delayed retry, and the bill goes back to the old amounts.
+- *Why it's rare:* here a person sends invoices one by one. With a queue or automatic retries it would be a real risk. The app can't notice it, because the payload has no version or time of change.
+- *In production:* have Precoro send a version, and refuse one older than the last sent, or read the current invoice from Precoro just before sending.
 
 The API has no authentication of its own, so don't expose it beyond your machine.
 
