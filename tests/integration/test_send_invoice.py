@@ -105,10 +105,10 @@ def test_valid_invoice_becomes_an_approved_bill_linked_to_it(
             },
         ],
     }
-    # Voided and deleted bills with this number don't count.
+    # Voided bills are included: ours must be recognised, not created again.
     query = search.calls.last.request.url.params
     assert query["where"] == 'Type=="ACCPAY" AND InvoiceNumber=="PD-88213"'
-    assert query["Statuses"] == "DRAFT,SUBMITTED,AUTHORISED,PAID"
+    assert query["Statuses"] == "DRAFT,SUBMITTED,AUTHORISED,PAID,VOIDED,DELETED"
     assert query["ContactIDs"] == str(supplier.xero_contact_id)
     assert create.calls.last.request.url.params["unitdp"] == "4"  # else prices are rounded to 2
 
@@ -209,6 +209,40 @@ def test_bill_created_by_a_failed_send_is_found_and_updated_not_doubled(
 
     assert (body["action"], body["xero_invoice_id"]) == ("update", bill_id)
     assert _sent_body(save)["InvoiceID"] == bill_id
+
+
+def test_bill_voided_before_the_app_learned_its_id_is_not_created_again(
+    client: TestClient, session: Session, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    # Xero created the bill but answered with an error; then the accountant voided it.
+    bill_id = str(uuid4())
+    voided = {"Invoices": [{**_bill(bill_id), "Status": "VOIDED"}]}
+    search = respx_mock.get(INVOICES_URL).respond(json=NO_BILLS)
+    save = respx_mock.post(INVOICES_URL).respond(500)
+    client.post("/invoices/send", json=invoice)
+    search.respond(json=voided)
+    respx_mock.get(f"{INVOICES_URL}/{bill_id}").respond(json=voided)
+    save.respond(400, json={"Message": "Invoice not of valid status for modification"})
+
+    response = client.post("/invoices/send", json=invoice)
+
+    assert response.status_code == 422
+    assert "was voided in Xero" in response.json()["error"]["details"][0]
+    assert _sent_body(save)["InvoiceID"] == bill_id  # an update, which Xero refuses
+    integration = _integration(session)
+    assert integration.status is IntegrationStatus.FAILED
+    assert str(integration.xero_invoice_id) == bill_id
+
+
+def test_voided_bill_of_someone_else_does_not_block_a_new_one(
+    client: TestClient, invoice: dict[str, Any], respx_mock: respx.MockRouter
+) -> None:
+    foreign = {**_bill(str(uuid4()), url=None), "Status": "VOIDED"}
+    respx_mock.get(INVOICES_URL).respond(json={"Invoices": [foreign]})
+    save = respx_mock.post(INVOICES_URL).mock(return_value=_saved(str(uuid4())))
+
+    assert client.post("/invoices/send", json=invoice).json()["action"] == "create"
+    assert "InvoiceID" not in _sent_body(save)
 
 
 @pytest.mark.parametrize(

@@ -206,20 +206,26 @@ class BillService:
         Searched by what the earlier attempts sent as well: the invoice's number or supplier
         may have been corrected since. The bill is ours only if its Url is one we sent. Another
         bill with the same number and supplier may be the accountant's: neither overwritten nor
-        doubled, the user decides.
+        doubled, the user decides. Cancelled bills of others don't matter.
         """
         attempts = self._invoices.list_attempts(invoice_id)
         payloads = [payload, *(a.request_payload for a in attempts if a.request_payload)]
         self._session.commit()  # don't keep a transaction open while waiting for Xero
 
         found = self._search_bills(payloads)
-        if not found:
-            return None
         our_urls = {url for p in payloads if (url := bill_url(p))}
         ours = [bill for bill in found if bill.url in our_urls]
-        if len(ours) == 1:
+        live = [bill for bill in found if not bill.is_cancelled]
+        our_live = [bill for bill in ours if not bill.is_cancelled]
+        if len(our_live) == 1:
+            return our_live[0].invoice_id
+        if ours and not our_live:
+            # Voided in Xero before the app learned its ID. It is linked like any other bill:
+            # Xero refuses the update and the user learns why, instead of getting a second bill.
             return ours[0].invoice_id
-        raise _unclear_bills_error(payloads, found, several_are_ours=bool(ours))
+        if not live:
+            return None
+        raise _unclear_bills_error(payloads, live, several_are_ours=bool(our_live))
 
     def _search_bills(self, payloads: Sequence[dict[str, Any]]) -> list[XeroInvoice]:
         """Xero's bills with the number and supplier of any of the payloads, each bill once."""

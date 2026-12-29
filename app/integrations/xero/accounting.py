@@ -15,8 +15,7 @@ from app.integrations.xero.schemas import (
 )
 
 CONTACTS_PAGE_SIZE = 100
-# Every status except VOIDED and DELETED.
-LIVE_BILL_STATUSES = "DRAFT,SUBMITTED,AUTHORISED,PAID"
+BILL_STATUSES = "DRAFT,SUBMITTED,AUTHORISED,PAID,VOIDED,DELETED"
 
 
 class XeroAccounting:
@@ -61,14 +60,14 @@ class XeroAccounting:
         return AccountsResponse.model_validate(self._client.get("Accounts")).accounts
 
     def find_bills(self, number: str, contact_id: UUID) -> list[XeroInvoice]:
-        """Bills of the contact with this number, except voided and deleted ones."""
+        """Bills of the contact with this number, voided and deleted ones included."""
         quoted = number.replace('"', '""')
         body = self._client.get(
             "Invoices",
             {
                 "where": f'Type=="ACCPAY" AND InvoiceNumber=="{quoted}"',
                 "ContactIDs": str(contact_id),
-                "Statuses": LIVE_BILL_STATUSES,
+                "Statuses": BILL_STATUSES,
                 "page": 1,
             },
         )

@@ -222,7 +222,7 @@ The history has a new **Edited** entry on the same bill:
 - **Lines refer to the account by `AccountID`,** not by its code, which can be changed or reused in Xero.
 - **All problems at once:** every missing supplier, option or account is listed in one answer, and the refusal is kept in the history.
 - **Amounts** are accepted as strings and stay `Decimal` or strings all the way. A total that differs from `sum` is a warning, not a failure: the bill does exist.
-- **A voided bill is not re-created.** The accountant voided it on purpose, and a second bill could be paid twice. The send fails with that explanation, next to Xero's own message, and the link to the bill stays. Xero's refusal doesn't say the bill was voided, so the app reads the bill to find out.
+- **A voided bill is not re-created.** The accountant voided it on purpose, and a second bill could be paid twice. The send fails with that explanation, next to Xero's own message, and the link to the bill stays. Xero's refusal doesn't say the bill was voided, so the app reads the bill to find out. The same happens if the bill was voided before the app learned its ID: the search includes voided bills and recognises ours by its `Url`. Without a `url` in the invoice it can't be recognised, and a new bill is created.
 - **A paid bill** is left for Xero to decide: it still allows some changes, such as a description. If it refuses, the answer explains why. I covered this with tests only, not in the Demo Company.
 - **`note` isn't sent:** Xero documents `Reference` for sales invoices only.
 - **The same invoice sent twice at once:** the second request gets 409. A Postgres advisory lock covers the whole send, and Postgres releases it if the app crashes.
@@ -275,9 +275,9 @@ The bill exists in Xero, but the app doesn't know its ID. What it does know is t
 
 So an invoice without a linked bill is never simply created. The next send first asks Xero for bills with the number and supplier of this invoice, and with those of every earlier attempt, in case the invoice was corrected since.
 
-- **Nothing found:** a new bill is created.
-- **One of them has a `Url` we sent:** it is ours. The app links and updates it.
-- **Bills exist, but none is provably ours, or several are:** the app sends nothing and lists them. One may have been entered by hand, and it should be neither overwritten nor doubled. An invoice without a `url` ends here too.
+- **Nothing found, or only voided bills that aren't ours:** a new bill is created.
+- **One of them has a `Url` we sent:** it is ours. The app links and updates it. If it was voided meanwhile, Xero refuses the update and the user is told why; no second bill appears.
+- **Bills that aren't voided exist, but none is provably ours, or several are:** the app sends nothing and lists them. One may have been entered by hand, and it should be neither overwritten nor doubled. An invoice without a `url` ends here too.
 
 Xero's `Idempotency-Key` alone isn't enough, because Xero remembers it for only 6 minutes. It covers repeats within one attempt.
 
