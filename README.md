@@ -46,7 +46,7 @@ sequenceDiagram
     A-->>P: result
 ```
 
-No transaction is open while the app waits for Xero, except the one that holds the invoice's lock.
+No transaction is open while the app waits for Xero, except the one that holds the invoice's lock and, during a token refresh, the one that locks the connection.
 
 ## Set up and run
 
@@ -157,7 +157,7 @@ The history has a new **Edited** entry on the same bill:
 | Callback's `state` doesn't match | 400, nothing is stored | No | [connect](tests/integration/test_connect.py) |
 | Access token is over 30 minutes old | Refreshed before the call; the user sees nothing | Yes | [tokens](tests/integration/test_tokens.py) |
 | App removed in Xero's settings | Tokens erased, `disconnected`, 409 with the link to connect again. Both signs are handled: a 403 from the API and a rejected refresh | Only Xero's 403 answer | [xero_client](tests/integration/test_xero_client.py), [tokens](tests/integration/test_tokens.py) |
-| User disconnects | Removed in Xero; imports and sends answer 409 `not_connected` | Yes, except a send | [tokens](tests/integration/test_tokens.py), [send_invoice](tests/integration/test_send_invoice.py) |
+| User disconnects | Removed in Xero; imports and sends answer 409 `not_connected` | Yes, with the contact list | [tokens](tests/integration/test_tokens.py), [send_invoice](tests/integration/test_send_invoice.py) |
 | Contacts don't fit on one page | `?page=N` and `page_count`; any contact can be imported by ID | No | [suppliers](tests/integration/test_suppliers.py) |
 | Contact imported twice | One supplier, reported in `already_imported` | Yes | [suppliers](tests/integration/test_suppliers.py) |
 | Contact renamed in Xero | Refresh changes the name, the ID stays | Yes | [suppliers](tests/integration/test_suppliers.py) |
@@ -188,7 +188,7 @@ The history has a new **Edited** entry on the same bill:
 
 ### Talking to Xero
 
-- **Retries:** up to 3, for network errors, timeouts and 429, and for 5xx on reads only. Xero remembers an error for its idempotency key, so repeating a failed POST with the same key is pointless, and with a new one could create a duplicate.
+- **Retries:** up to 3, for network errors, timeouts and 429, and for 5xx on reads only. Xero remembers an error for its idempotency key, so repeating a failed POST with the same key is pointless, and with a new one could create a duplicate. OAuth calls are sent once: a failed refresh keeps the connection, and the next request tries again.
 - **429:** the app waits as long as `Retry-After` says, up to 60 seconds. For longer waits, such as the daily limit, it answers at once and says when to try again.
 - **Errors** have one format, `{"error": {"code", "message", "details"}}`, with Xero's own messages in `details`.
 
@@ -210,7 +210,7 @@ The history has a new **Edited** entry on the same bill:
 - **`note` isn't sent:** Xero documents `Reference` for sales invoices only.
 - **The same invoice sent twice at once:** the second request gets 409. A Postgres advisory lock covers the whole send, and Postgres releases it if the app crashes.
 - **At most 5 sends run at a time** per process, the number of calls Xero allows in progress per organisation. More get 503 immediately, instead of exhausting the database connections.
-- **Status `pending`** means the invoice is being sent, or the app crashed during it. The next send settles it.
+- **Status `pending`** means the invoice is being sent, or the app crashed during it. The next send settles the invoice's status; the interrupted attempt stays `pending` in the history, because its outcome is unknown.
 
 ## Known limitations
 
