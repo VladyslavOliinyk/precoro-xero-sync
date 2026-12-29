@@ -171,24 +171,24 @@ The history has a new **Edited** entry on the same bill:
 | Situation | What happens | Seen live | Tests |
 | --- | --- | --- | --- |
 | First connection | `GET /connection` shows the organisation | Yes | [connect](tests/integration/test_connect.py) |
-| Callback's `state` doesn't match | 400, nothing is stored | No | [connect](tests/integration/test_connect.py) |
+| Callback's `state` doesn't match | 400, nothing is stored | Yes | [connect](tests/integration/test_connect.py) |
 | Access token is over 30 minutes old | Refreshed before the call; the user sees nothing | Yes | [tokens](tests/integration/test_tokens.py) |
 | App removed in Xero's settings | Tokens erased, `disconnected`, 409 with the link to connect again. Both signs are handled: a 403 from the API and a rejected refresh | Only Xero's 403 answer | [xero_client](tests/integration/test_xero_client.py), [tokens](tests/integration/test_tokens.py) |
 | User disconnects | Removed in Xero; imports and sends answer 409 `not_connected` | Yes, with the contact list | [tokens](tests/integration/test_tokens.py), [send_invoice](tests/integration/test_send_invoice.py) |
-| Contacts don't fit on one page | `?page=N` and `page_count`; any contact can be imported by ID | No | [suppliers](tests/integration/test_suppliers.py) |
+| Contacts don't fit on one page | `?page=N` and `page_count`; any contact can be imported by ID | No: the Demo Company has 56 contacts, one page | [suppliers](tests/integration/test_suppliers.py) |
 | Contact imported twice | One supplier, reported in `already_imported` | Yes | [suppliers](tests/integration/test_suppliers.py) |
 | Contact renamed in Xero | Refresh changes the name, the ID stays | Yes | [suppliers](tests/integration/test_suppliers.py) |
-| Accounts imported twice | No duplicates; new accounts are added, names updated | Yes, without a new account | [accounts](tests/integration/test_accounts.py) |
-| Account archived in Xero | Not imported; if it was imported before, it becomes inactive | No | [accounts](tests/integration/test_accounts.py) |
+| Accounts imported twice | No duplicates; new accounts are added, names updated | Yes | [accounts](tests/integration/test_accounts.py) |
+| Account archived in Xero | Not imported; if it was imported before, it becomes inactive | Yes | [accounts](tests/integration/test_accounts.py) |
 | Supplier isn't imported | 422 names the supplier, nothing is sent | Yes | [send_invoice](tests/integration/test_send_invoice.py) |
 | Line's account isn't imported | 422 names the line and the option, nothing is sent | Yes | [send_invoice](tests/integration/test_send_invoice.py) |
 | Valid invoice | `AUTHORISED` bill, 3 lines, 1,287.50, linked | Yes | [send_invoice](tests/integration/test_send_invoice.py) |
 | Sent again after a change | The same bill is updated | Yes | [resend_invoice](tests/integration/test_resend_invoice.py) |
 | Bill voided, invoice sent again | 422 with the reason and Xero's message; no new bill ([why](#sending)) | Yes | [resend_invoice](tests/integration/test_resend_invoice.py) |
-| Xero answers 429 | Waits for `Retry-After`, then finishes; over 60 seconds it answers at once | No | [xero_client](tests/integration/test_xero_client.py) |
+| Xero answers 429 | Waits for `Retry-After`, then finishes; over 60 seconds it answers at once | No: can't be triggered on demand; faked in tests, as the task asks | [xero_client](tests/integration/test_xero_client.py) |
 | Xero refuses the data (400) | Xero's own messages are in `details` | Yes | [xero_client](tests/integration/test_xero_client.py) |
 | Xero refuses the bill | `failed`, with the messages in the attempt | Yes | [send_invoice](tests/integration/test_send_invoice.py), [resend_invoice](tests/integration/test_resend_invoice.py) |
-| Failed invoice sent again, gets through | `integrated`, both attempts are kept | No | [send_invoice](tests/integration/test_send_invoice.py) |
+| Failed invoice sent again, gets through | `integrated`, both attempts are kept | Yes | [send_invoice](tests/integration/test_send_invoice.py) |
 | Update of an integrated invoice fails | `failed`, the bill's ID stays; the next send updates that bill | Yes, without the next send | [resend_invoice](tests/integration/test_resend_invoice.py) |
 | Status of an invoice never sent | `not_integrated` | Yes | [resend_invoice](tests/integration/test_resend_invoice.py) |
 
