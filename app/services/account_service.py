@@ -33,7 +33,7 @@ class AccountService:
 
     def import_options(self) -> OptionsImportResult:
         """Add new accounts, update known ones, deactivate those no longer available."""
-        tenant_id = self._xero.tenant_id
+        tenant_id = self._xero.get_tenant_id()
         accounts = {
             account.account_id: account
             for account in self._xero.list_accounts()

@@ -100,7 +100,7 @@ class BillService:
         self, invoice: PrecoroInvoice, integration: InvoiceIntegration
     ) -> dict[str, Any]:
         """Translate Precoro's IDs into Xero's, or report everything that is missing at once."""
-        tenant_id = self._xero.tenant_id
+        tenant_id = self._xero.get_tenant_id()
         if integration.tenant_id != tenant_id:
             raise BillConflictError(
                 f"Invoice {invoice.id} is linked to a bill in another Xero organisation"

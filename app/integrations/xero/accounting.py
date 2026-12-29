@@ -23,10 +23,9 @@ class XeroAccounting:
     def __init__(self, client: XeroClient) -> None:
         self._client = client
 
-    @property
-    def tenant_id(self) -> UUID:
+    def get_tenant_id(self) -> UUID:
         """The connected organisation; raises NotConnectedError if there is none."""
-        return self._client.tenant_id
+        return self._client.get_tenant_id()
 
     def list_active_contacts(self, page: int) -> ContactsPage:
         body = self._client.get(

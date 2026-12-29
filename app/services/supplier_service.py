@@ -34,7 +34,7 @@ class SupplierService:
 
     def list_contacts(self, page: int) -> tuple[ContactsPage, set[UUID]]:
         """One page of Xero's active contacts and the IDs of those already imported."""
-        tenant_id = self._xero.tenant_id
+        tenant_id = self._xero.get_tenant_id()
         contacts = self._xero.list_active_contacts(page)
         imported = self._suppliers.get_by_contact_ids(
             tenant_id, [contact.contact_id for contact in contacts.contacts]
@@ -47,7 +47,7 @@ class SupplierService:
         return self._suppliers.list_all(connection.tenant_id) if connection else []
 
     def import_contacts(self, contact_ids: Sequence[UUID]) -> ImportResult:
-        tenant_id = self._xero.tenant_id
+        tenant_id = self._xero.get_tenant_id()
         existing = self._suppliers.get_by_contact_ids(tenant_id, contact_ids)
         self._session.commit()  # don't keep a transaction open while waiting for Xero
 
@@ -74,7 +74,7 @@ class SupplierService:
 
     def refresh(self) -> RefreshResult:
         """Copy the current state of every imported contact from Xero."""
-        suppliers = self._suppliers.list_all(self._xero.tenant_id)
+        suppliers = self._suppliers.list_all(self._xero.get_tenant_id())
         self._session.commit()  # don't keep a transaction open while waiting for Xero
 
         found = self._xero.get_contacts([supplier.xero_contact_id for supplier in suppliers])

@@ -40,8 +40,7 @@ class XeroClient:
         self._max_retry_wait = max_retry_wait
         self._sleep = sleep
 
-    @property
-    def tenant_id(self) -> UUID:
+    def get_tenant_id(self) -> UUID:
         return self._tokens.get().tenant_id
 
     def get(self, path: str, params: Mapping[str, str | int] | None = None) -> dict[str, Any]:
