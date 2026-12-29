@@ -72,6 +72,7 @@ class TokenStore:
             access = self._usable_access(connection)
             if access and access.token != rejected_token:
                 return access
+            # Can't happen after _usable_access (a CHECK guarantees the tokens); for mypy.
             if connection is None or connection.refresh_token_enc is None:
                 raise NotConnectedError()
             requested_at = self._clock.now()
@@ -92,7 +93,7 @@ class TokenStore:
             return XeroAccess(tenant_id=connection.tenant_id, token=token)
 
     def _usable_access(self, connection: XeroConnection | None) -> XeroAccess | None:
-        """The stored token, or None if it is about to expire."""
+        """The stored token, or None if it is about to expire; raises NotConnectedError."""
         if (
             connection is None
             or connection.status is not ConnectionStatus.CONNECTED

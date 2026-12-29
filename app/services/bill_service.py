@@ -132,7 +132,7 @@ class BillService:
             else:
                 account_ids.append(option.xero_account_id)
 
-        if supplier is None or problems:
+        if supplier is None or problems:  # the None check is for mypy
             raise MissingMappingsError(problems)
         return to_bill(invoice, supplier.xero_contact_id, account_ids)
 
@@ -225,7 +225,9 @@ class BillService:
     def _finish_failed(
         self, integration: InvoiceIntegration, attempt: IntegrationAttempt, error: Exception
     ) -> None:
-        self._session.rollback()  # forget half-made changes; the link to the bill stays
+        # Forget half-made changes; the link to the bill stays. The attempt is read again from
+        # the database, so it has a request_payload only if the call to Xero was about to start.
+        self._session.rollback()
         if isinstance(error, XeroRejectedError):
             messages = list(error.messages)
         elif isinstance(error, AppError):

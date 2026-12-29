@@ -26,6 +26,7 @@ class InvoiceRepository:
 
     def add(self, row: InvoiceIntegration | IntegrationAttempt) -> None:
         self._session.add(row)
+        # Without a relationship() SQLAlchemy may insert an attempt before its invoice.
         self._session.flush()
 
 

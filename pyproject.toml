@@ -16,7 +16,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.18.3",
+    "httpx2>=2.18.3",  # for Starlette's TestClient; the app itself uses httpx
     "mypy>=2.5.0",
     "pytest>=9.2.0",
     "respx>=0.23.1",

@@ -1,4 +1,4 @@
-"""Shapes of Xero's requests and responses. Nothing outside integrations/xero builds them."""
+"""Shapes of Xero's responses; the requests are built in mappers.py."""
 
 import base64
 import json

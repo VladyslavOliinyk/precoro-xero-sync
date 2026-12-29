@@ -13,7 +13,10 @@ from app.security import TokenCipher
 
 
 def _configure_logging() -> None:
-    """Show the app's own INFO messages, e.g. Xero's remaining limits; uvicorn shows only its."""
+    """Show the app's INFO messages, e.g. Xero's remaining limits.
+
+    Uvicorn configures only its own loggers, so without this they would be lost.
+    """
     logger = logging.getLogger("app")
     logger.setLevel(logging.INFO)
     if not logger.handlers:
