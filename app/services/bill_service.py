@@ -54,6 +54,11 @@ class BillService:
         self._invoices = InvoiceRepository(session)
 
     def send(self, invoice: PrecoroInvoice) -> IntegrationAttempt:
+        """Create the invoice's bill in Xero, or update it if there is one already.
+
+        Three commits: the pending attempt, the payload just before the call to Xero,
+        and the result. Each is what the next send relies on if the app stops right after it.
+        """
         with invoice_lock(self._lock_engine, invoice.id) as acquired:
             if not acquired:
                 raise SendInProgressError(f"Invoice {invoice.id} is being sent right now")
@@ -94,6 +99,7 @@ class BillService:
             created_at=self._clock.now(),
         )
         self._invoices.add(attempt)
+        # Commit 1: from here on the attempt is in the history, whatever happens next.
         self._session.commit()
         return integration, attempt
 
@@ -157,8 +163,12 @@ class BillService:
         if integration.xero_invoice_id is not None:
             payload = with_bill_id(payload, integration.xero_invoice_id)
         attempt.request_payload = payload
+        # Commit 2: a saved payload means that Xero may have the bill, and tells the next send
+        # what to search for. After the call it would be too late: a crash would lose it.
         self._session.commit()
         try:
+            # One key per attempt: its retries repeat the key, so they can't create a second
+            # bill. A new send needs a new key, or Xero could return its cached old answer.
             return self._xero.save_bill(payload, idempotency_key=str(attempt.id))
         except XeroRejectedError as refusal:
             if integration.xero_invoice_id is None:
@@ -239,12 +249,7 @@ class BillService:
         # Forget half-made changes; the link to the bill stays. The attempt is read again from
         # the database, so it has a request_payload only if the call to Xero was about to start.
         self._session.rollback()
-        if isinstance(error, XeroRejectedError):
-            messages = list(error.messages)
-        elif isinstance(error, AppError):
-            messages = [error.message, *(d for d in error.details if isinstance(d, str))]
-        else:
-            messages = ["Unexpected error in the app, see its log"]
+        messages = _failure_messages(error)
         outcome_known = isinstance(error, AppError) and not isinstance(error, XeroUnavailableError)
         if attempt.request_payload and not outcome_known:
             messages.append(
@@ -260,7 +265,15 @@ class BillService:
 
     def _finish(self, attempt: IntegrationAttempt) -> None:
         attempt.finished_at = self._clock.now()
-        self._session.commit()
+        self._session.commit()  # commit 3: the result
+
+
+def _failure_messages(error: Exception) -> list[str]:
+    if isinstance(error, XeroRejectedError):
+        return list(error.messages)
+    if isinstance(error, AppError):
+        return [error.message, *(d for d in error.details if isinstance(d, str))]
+    return ["Unexpected error in the app, see its log"]
 
 
 def _option_problem(option_id: int | None, option: CustomFieldOption | None) -> str:
