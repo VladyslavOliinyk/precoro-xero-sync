@@ -21,6 +21,7 @@ from app.models import (
     CHART_OF_ACCOUNTS_FIELD_ID,
     AttemptAction,
     AttemptOutcome,
+    CustomFieldOption,
     IntegrationAttempt,
     IntegrationStatus,
     InvoiceIntegration,
@@ -29,7 +30,7 @@ from app.repositories.connection_repository import ConnectionRepository
 from app.repositories.invoice_repository import InvoiceRepository, invoice_lock
 from app.repositories.option_repository import OptionRepository
 from app.repositories.supplier_repository import SupplierRepository
-from app.schemas.invoices import PrecoroInvoice
+from app.schemas.invoices import PrecoroInvoice, PrecoroItem
 
 
 class BillService:
@@ -105,7 +106,7 @@ class BillService:
             raise BillConflictError(
                 f"Invoice {invoice.id} is linked to a bill in another Xero organisation"
             )
-        problems = []
+        problems: list[str] = []
 
         supplier = SupplierRepository(self._session).get(tenant_id, invoice.supplier_id)
         if supplier is None:
@@ -113,28 +114,33 @@ class BillService:
         elif not supplier.is_active:
             problems.append(f"supplier {supplier.id} ({supplier.name}) is archived in Xero")
 
-        field = CHART_OF_ACCOUNTS_FIELD_ID
-        options = {o.id: o for o in OptionRepository(self._session).list_all(tenant_id, field)}
-        account_ids: list[UUID] = []
-        for item in invoice.items:
-            line = f"line {item.id} ({item.name})"
-            option_id = item.option_id(field)
-            option = options.get(option_id) if option_id is not None else None
-            if option_id is None:
-                problems.append(f"{line}: no option of field {field} is chosen")
-            elif option is None:
-                problems.append(f"{line}: option {option_id} of field {field} is not imported")
-            elif not option.is_active:
-                problems.append(
-                    f"{line}: option {option_id} of field {field} ({option.name})"
-                    " is no longer an active expense account in Xero"
-                )
-            else:
-                account_ids.append(option.xero_account_id)
-
+        account_ids, line_problems = self._find_accounts(tenant_id, invoice.items)
+        problems += line_problems
         if supplier is None or problems:  # the None check is for mypy
             raise MissingMappingsError(problems)
         return to_bill(invoice, supplier.xero_contact_id, account_ids)
+
+    def _find_accounts(
+        self, tenant_id: UUID, items: Sequence[PrecoroItem]
+    ) -> tuple[list[UUID], list[str]]:
+        """Xero's account for each line, and what is wrong with the lines that have none."""
+        options = {
+            option.id: option
+            for option in OptionRepository(self._session).list_all(
+                tenant_id, CHART_OF_ACCOUNTS_FIELD_ID
+            )
+        }
+        account_ids: list[UUID] = []
+        problems: list[str] = []
+        for item in items:
+            option_id = item.option_id(CHART_OF_ACCOUNTS_FIELD_ID)
+            option = options.get(option_id) if option_id is not None else None
+            if option is not None and option.is_active:
+                account_ids.append(option.xero_account_id)
+            else:
+                problem = _option_problem(option_id, option)
+                problems.append(f"line {item.id} ({item.name}): {problem}")
+        return account_ids, problems
 
     def _deliver(
         self,
@@ -250,6 +256,18 @@ class BillService:
     def _finish(self, attempt: IntegrationAttempt) -> None:
         attempt.finished_at = self._clock.now()
         self._session.commit()
+
+
+def _option_problem(option_id: int | None, option: CustomFieldOption | None) -> str:
+    field = CHART_OF_ACCOUNTS_FIELD_ID
+    if option_id is None:
+        return f"no option of field {field} is chosen"
+    if option is None:
+        return f"option {option_id} of field {field} is not imported"
+    return (
+        f"option {option_id} of field {field} ({option.name})"
+        " is no longer an active expense account in Xero"
+    )
 
 
 def _unclear_bills_error(
