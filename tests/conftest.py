@@ -3,6 +3,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
+import respx
 from alembic import command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,6 +17,11 @@ from app.integrations.xero.token_store import TokenStore
 from app.main import create_app
 from app.models import ConnectionStatus, XeroConnection
 from tests.helpers import FakeClock, alembic_config, make_settings
+
+
+@pytest.fixture(autouse=True)
+def no_real_network(respx_mock: respx.MockRouter) -> None:
+    """Tests never call Xero: in every test, a request that isn't mocked fails."""
 
 
 @pytest.fixture

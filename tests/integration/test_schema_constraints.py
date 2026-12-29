@@ -95,6 +95,9 @@ def test_same_account_is_one_option_per_tenant(session: Session) -> None:
 
     _assert_rejected(session, _option(TENANT, account_id))
 
+    session.add(_option(OTHER_TENANT, account_id))
+    session.flush()
+
 
 def test_only_one_connection_row_is_allowed(session: Session) -> None:
     session.add(_connection())

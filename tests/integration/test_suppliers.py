@@ -3,12 +3,14 @@
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 import respx
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from app.integrations.xero.client import API_URL
-from app.models import XeroConnection
+from app.models import Supplier, XeroConnection
 
 CONTACTS_URL = f"{API_URL}/Contacts"
 
@@ -40,7 +42,7 @@ def _import(client: TestClient, *contacts: dict[str, Any]) -> Any:
 def test_every_page_can_be_listed_and_imported_contacts_are_marked(
     client: TestClient, respx_mock: respx.MockRouter
 ) -> None:
-    first, last = _contact("ABC Furniture"), _contact("Young Bros")
+    first, new, last = _contact("ABC Furniture"), _contact("Xenon"), _contact("Young Bros")
     by_id = respx_mock.get(CONTACTS_URL, params={"IDs": last["ContactID"]})
     by_id.respond(json=_page(last))
     active = {"where": 'ContactStatus=="ACTIVE"', "order": "Name"}
@@ -48,7 +50,7 @@ def test_every_page_can_be_listed_and_imported_contacts_are_marked(
         json=_page(first, page_count=2)
     )
     respx_mock.get(CONTACTS_URL, params={"page": 2, **active}).respond(
-        json=_page(last, page=2, page_count=2)
+        json=_page(new, last, page=2, page_count=2)
     )
     _import(client, last)
 
@@ -56,7 +58,7 @@ def test_every_page_can_be_listed_and_imported_contacts_are_marked(
 
     assert [page["page_count"] for page in pages] == [2, 2]
     marks = [(i["name"], i["already_imported"]) for page in pages for i in page["items"]]
-    assert marks == [("ABC Furniture", False), ("Young Bros", True)]
+    assert marks == [("ABC Furniture", False), ("Xenon", False), ("Young Bros", True)]
 
 
 @pytest.mark.usefixtures("connected")
@@ -99,9 +101,11 @@ def test_refresh_follows_renames_and_archiving_but_keeps_ids(
     client: TestClient, respx_mock: respx.MockRouter
 ) -> None:
     renamed, archived, same = _contact("Old name"), _contact("Closing"), _contact("Same")
+    gone = _contact("Gone")
+    contacts = [renamed, archived, same, gone]
     route = respx_mock.get(CONTACTS_URL)
-    route.respond(json=_page(renamed, archived, same))
-    before = {s["name"]: s["id"] for s in _import(client, renamed, archived, same)["imported"]}
+    route.respond(json=_page(*contacts))
+    before = {s["name"]: s["id"] for s in _import(client, *contacts)["imported"]}
     route.respond(
         json=_page({**renamed, "Name": "New name"}, {**archived, "ContactStatus": "ARCHIVED"}, same)
     )
@@ -111,8 +115,83 @@ def test_refresh_follows_renames_and_archiving_but_keeps_ids(
     assert [(s["id"], s["name"], s["is_active"]) for s in result["updated"]] == [
         (before["Old name"], "New name", True),
         (before["Closing"], "Closing", False),
+        (before["Gone"], "Gone", False),  # Xero no longer returns it
     ]
     assert result["unchanged"] == 1
+    query = route.calls.last.request.url.params
+    assert query["IDs"] == ",".join(contact["ContactID"] for contact in contacts)
+    assert query["includeArchived"] == "true"
+
+
+def test_refresh_reaches_suppliers_beyond_the_first_hundred(
+    client: TestClient,
+    session: Session,
+    connected: XeroConnection,
+    respx_mock: respx.MockRouter,
+) -> None:
+    session.add_all(
+        Supplier(tenant_id=connected.tenant_id, xero_contact_id=uuid4(), name="Old name")
+        for _ in range(101)
+    )
+    session.commit()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        ids = request.url.params["IDs"].split(",")
+        assert len(ids) <= 100  # Xero's page: the rest would be missing from the answer
+        return httpx.Response(
+            200, json=_page(*(_contact("New name", ContactID=contact_id) for contact_id in ids))
+        )
+
+    respx_mock.get(CONTACTS_URL).mock(side_effect=answer)
+
+    updated = client.post("/suppliers/refresh").json()["updated"]
+
+    assert [(s["name"], s["is_active"]) for s in updated] == [("New name", True)] * 101
+
+
+def test_contact_imported_by_a_parallel_request_is_not_doubled(
+    client: TestClient,
+    session: Session,
+    connected: XeroConnection,
+    respx_mock: respx.MockRouter,
+) -> None:
+    contact = _contact("ABC Furniture")
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        # The other request saves the same contact while this one is waiting for Xero.
+        session.add(
+            Supplier(
+                tenant_id=connected.tenant_id,
+                xero_contact_id=contact["ContactID"],
+                name="ABC Furniture",
+            )
+        )
+        session.commit()
+        return httpx.Response(200, json=_page(contact))
+
+    respx_mock.get(CONTACTS_URL).mock(side_effect=answer)
+
+    result = _import(client, contact)
+
+    assert (result["imported"], result["not_found"]) == ([], [])
+    assert result["already_imported"] == client.get("/suppliers").json()
+    assert len(result["already_imported"]) == 1
+
+
+@pytest.mark.usefixtures("connected")
+def test_suppliers_of_another_organisation_are_not_ours(
+    client: TestClient, session: Session, respx_mock: respx.MockRouter
+) -> None:
+    contact = _contact("ABC Furniture")
+    session.add(
+        Supplier(tenant_id=uuid4(), xero_contact_id=contact["ContactID"], name="ABC Furniture")
+    )
+    session.commit()
+    respx_mock.get(CONTACTS_URL).respond(json=_page(contact))
+
+    assert client.get("/suppliers").json() == []
+    (item,) = client.get("/xero/contacts").json()["items"]
+    assert item["already_imported"] is False
 
 
 def test_contacts_need_a_connection_but_imported_suppliers_stay_visible(

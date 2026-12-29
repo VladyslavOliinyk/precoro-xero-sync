@@ -31,6 +31,12 @@ def test_internal_number_is_used_when_the_supplier_gave_none(payload: dict[str, 
     assert _to_bill(payload)["InvoiceNumber"] == "INV-2026-0042"
 
 
+def test_bill_keeps_the_currency_of_the_invoice(payload: dict[str, Any]) -> None:
+    payload["currency"] = "EUR"
+
+    assert _to_bill(payload)["CurrencyCode"] == "EUR"
+
+
 def test_amounts_reach_xero_digit_for_digit(payload: dict[str, Any]) -> None:
     payload["items"][0] |= {"quantity": "12345678901234567.89", "price": "0.1005"}
 

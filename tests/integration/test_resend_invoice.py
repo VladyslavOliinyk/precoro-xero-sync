@@ -78,6 +78,7 @@ def test_failed_update_keeps_the_bill_and_the_next_send_updates_it(
     clock.advance(timedelta(minutes=1))
     save.respond(json=_bill())
     assert client.post("/invoices/send", json=invoice).json()["action"] == "update"
+    assert json.loads(save.calls.last.request.content)["InvoiceID"] == BILL_ID
 
     state = client.get(STATUS_URL).json()
     assert (state["status"], state["xero_invoice_id"]) == ("integrated", BILL_ID)
@@ -93,8 +94,10 @@ def test_failed_update_keeps_the_bill_and_the_next_send_updates_it(
     ("bill", "reason"),
     [
         ({"Status": "VOIDED"}, "was voided in Xero"),
+        ({"Status": "DELETED"}, "was deleted in Xero"),
         ({"Status": "PAID", "AmountPaid": 1287.50}, "already has payments"),
         ({"Status": "AUTHORISED", "AmountPaid": 100}, "already has payments"),
+        ({"Status": "AUTHORISED", "AmountCredited": 100}, "already has payments or credits"),
     ],
 )
 def test_refused_update_of_a_voided_or_paid_bill_explains_why(
@@ -132,6 +135,22 @@ def test_refusal_is_reported_even_if_the_bill_cannot_be_read(
     response = client.post("/invoices/send", json=invoice)
 
     assert response.json()["error"]["details"] == [REFUSAL_MESSAGE]
+
+
+def test_history_shows_only_the_attempts_of_its_own_invoice(
+    client: TestClient, invoice: dict[str, Any], save: respx.Route
+) -> None:
+    other_bill_id = str(uuid4())
+    save.respond(json=_bill(InvoiceID=other_bill_id))
+    other = {**invoice, "id": 73016, "invoice_number": "PD-88214"}
+    assert client.post("/invoices/send", json=other).status_code == 200
+
+    for url, bill_id in [
+        (STATUS_URL, BILL_ID),
+        ("/invoices/73016/integration", other_bill_id),
+    ]:
+        (attempt,) = client.get(url).json()["attempts"]
+        assert attempt["xero_invoice_id"] == bill_id
 
 
 def test_invoice_never_sent_is_not_integrated(client: TestClient) -> None:

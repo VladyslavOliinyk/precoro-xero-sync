@@ -2,20 +2,24 @@
 
 import base64
 import json
+import logging
 from datetime import timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 import httpx
+import pytest
 import respx
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.api.auth import STATE_COOKIE
 from app.config import Settings
+from app.integrations.xero.client import API_URL
 from app.integrations.xero.oauth import CONNECTIONS_URL, SCOPES, TOKEN_URL
 from app.models import XeroConnection
-from tests.helpers import FakeClock
+from tests.helpers import FakeClock, basic_auth
 
 DISCONNECTED = {
     "status": "disconnected",
@@ -62,8 +66,11 @@ def test_first_connect_shows_organisation_and_encrypts_tokens(
     )
     assert client.get("/connection").json() == DISCONNECTED
 
-    link = client.get("/auth/connect").headers["location"]
-    query = parse_qs(urlparse(link).query)
+    started = client.get("/auth/connect")
+    assert "HttpOnly" in started.headers["set-cookie"]
+    query = parse_qs(urlparse(started.headers["location"]).query)
+    assert query["response_type"] == ["code"]
+    assert query["client_id"] == [settings.xero_client_id]
     assert query["redirect_uri"] == [settings.xero_redirect_uri]
     assert query["scope"] == [SCOPES]
     response = client.get(
@@ -75,7 +82,11 @@ def test_first_connect_shows_organisation_and_encrypts_tokens(
     assert status["status"] == "connected"
     assert status["organisation"]["name"] == "Demo Company (US)"
 
-    sent = parse_qs(token_route.calls.last.request.content.decode())
+    request = token_route.calls.last.request
+    secret = settings.xero_client_secret.get_secret_value()
+    assert request.headers["Authorization"] == basic_auth(settings.xero_client_id, secret)
+    sent = parse_qs(request.content.decode())
+    assert sent["grant_type"] == ["authorization_code"]
     assert sent["code"] == ["auth-code"]
     assert sent["redirect_uri"] == [settings.xero_redirect_uri]
 
@@ -96,9 +107,21 @@ def _assert_refused(client: TestClient, state: str) -> None:
 def test_callback_with_unknown_state_is_refused(
     client: TestClient, respx_mock: respx.MockRouter
 ) -> None:
-    _start(client)
+    _start(client)  # another state exists, but it isn't the one that comes back
+    client.cookies.clear()
+    client.cookies.set(STATE_COOKIE, "forged-state")
 
     _assert_refused(client, "forged-state")
+
+
+def test_callback_with_the_state_of_another_flow_is_refused(
+    client: TestClient, respx_mock: respx.MockRouter
+) -> None:
+    # Both states are real, but the browser's cookie holds the second one.
+    state_of_another_flow = _start(client)
+    _start(client)
+
+    _assert_refused(client, state_of_another_flow)
 
 
 def test_callback_in_another_browser_is_refused(
@@ -158,3 +181,40 @@ def test_unclear_organisation_is_refused_unless_it_is_the_only_one(
     tenants.respond(json=[demo])
     accepted = client.get("/auth/callback", params={"code": "c2", "state": _start(client)})
     assert accepted.json()["organisation"]["name"] == "Demo Company (US)"
+
+
+def test_tokens_and_secrets_never_reach_the_logs(
+    client: TestClient,
+    settings: Settings,
+    clock: FakeClock,
+    respx_mock: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger="app")  # the app sets its own level
+    pairs = [(_access_token("event"), "refresh-1"), ("access-2", "refresh-2")]
+    respx_mock.post(TOKEN_URL).mock(
+        side_effect=[
+            httpx.Response(
+                200, json={"access_token": access, "refresh_token": refresh, "expires_in": 1800}
+            )
+            for access, refresh in pairs
+        ]
+    )
+    respx_mock.get(CONNECTIONS_URL).respond(json=[_tenant("Demo Company (US)", "event")])
+    respx_mock.get(f"{API_URL}/Accounts").mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "0"}),
+            httpx.Response(200, json={"Accounts": []}),
+        ]
+    )
+
+    client.get("/auth/callback", params={"code": "c", "state": _start(client)})
+    clock.advance(timedelta(minutes=31))
+    assert client.post("/custom-fields/12/options/import").status_code == 200
+
+    assert "Xero GET Accounts: HTTP 429, retry 1" in caplog.text  # the log was captured
+    secret = settings.xero_client_secret.get_secret_value()
+    basic = basic_auth(settings.xero_client_id, secret).removeprefix("Basic ")
+    for value in [secret, basic, *(token for pair in pairs for token in pair)]:
+        assert value not in caplog.text

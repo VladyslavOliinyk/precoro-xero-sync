@@ -54,7 +54,7 @@ def test_only_active_expense_accounts_are_imported(
 
 
 @pytest.mark.usefixtures("connected")
-def test_importing_again_adds_new_updates_known_and_deactivates_archived(
+def test_importing_again_adds_new_updates_known_and_follows_archiving(
     client: TestClient, respx_mock: respx.MockRouter
 ) -> None:
     same, renamed, archived = (
@@ -86,3 +86,7 @@ def test_importing_again_adds_new_updates_known_and_deactivates_archived(
     ]
     assert result["unchanged"] == 1
     assert len(client.get(OPTIONS_URL).json()) == 4
+
+    route.respond(json={"Accounts": [archived]})  # active again
+    restored = client.post(f"{OPTIONS_URL}/import").json()["updated"]
+    assert (ids["461"], True) in [(o["id"], o["is_active"]) for o in restored]

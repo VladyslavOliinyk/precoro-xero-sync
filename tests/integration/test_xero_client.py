@@ -51,7 +51,23 @@ def test_429_waits_as_long_as_xero_asks_and_finishes(
     assert xero.get("Contacts") == {"Status": "OK"}
 
     assert sleeps == [24]
-    assert route.calls.last.request.headers["xero-tenant-id"] == str(connected.tenant_id)
+    headers = route.calls.last.request.headers
+    assert headers["xero-tenant-id"] == str(connected.tenant_id)
+    assert headers["Accept"] == "application/json"  # else Xero answers in XML
+
+
+def test_429_on_a_post_waits_and_repeats_the_same_idempotency_key(
+    xero: XeroClient, sleeps: list[float], respx_mock: respx.MockRouter
+) -> None:
+    route = respx_mock.post(f"{API_URL}/Invoices").mock(
+        side_effect=[httpx.Response(429, headers={"Retry-After": "5"}), OK]
+    )
+
+    assert _post(xero) == {"Status": "OK"}
+
+    assert sleeps == [5]
+    keys = [call.request.headers["Idempotency-Key"] for call in route.calls]
+    assert keys == ["attempt-1", "attempt-1"]
 
 
 def test_429_with_a_long_wait_fails_at_once(
@@ -67,18 +83,38 @@ def test_429_with_a_long_wait_fails_at_once(
     assert sleeps == []
 
 
-def test_get_is_retried_on_5xx(xero: XeroClient, respx_mock: respx.MockRouter) -> None:
+def test_get_is_retried_on_5xx(
+    xero: XeroClient, sleeps: list[float], respx_mock: respx.MockRouter
+) -> None:
     respx_mock.get(f"{API_URL}/Contacts").mock(
         side_effect=[httpx.Response(500), httpx.Response(503), OK]
     )
 
     assert xero.get("Contacts") == {"Status": "OK"}
 
+    assert len(sleeps) == 2
+    assert 0 < sleeps[0] <= sleeps[1]
 
-def test_retries_are_limited(xero: XeroClient, respx_mock: respx.MockRouter) -> None:
-    route = respx_mock.get(f"{API_URL}/Contacts").respond(500)
 
-    with pytest.raises(XeroUnavailableError):
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        (httpx.Response(500), XeroUnavailableError),
+        (httpx.Response(429, headers={"Retry-After": "1"}), XeroRateLimitedError),
+        (httpx.ReadTimeout, XeroUnavailableError),
+    ],
+    ids=["500", "429", "timeout"],
+)
+def test_retries_are_limited(
+    xero: XeroClient,
+    respx_mock: respx.MockRouter,
+    failure: httpx.Response | type[Exception],
+    error: type[Exception],
+) -> None:
+    # A fifth request would succeed, so without a limit the test fails instead of hanging.
+    route = respx_mock.get(f"{API_URL}/Contacts").mock(side_effect=[*[failure] * 4, OK])
+
+    with pytest.raises(error):
         xero.get("Contacts")
 
     assert route.call_count == 4  # the request and 3 retries

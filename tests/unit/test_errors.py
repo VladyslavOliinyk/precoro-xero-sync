@@ -51,7 +51,6 @@ def test_unexpected_error_hides_internals(client: TestClient) -> None:
     assert response.json() == {
         "error": {"code": "internal_error", "message": "Internal server error", "details": []}
     }
-    assert "token" not in response.text
 
 
 def test_unknown_route_returns_not_found(client: TestClient) -> None:
