@@ -1,7 +1,9 @@
 """Sending a Precoro invoice to Xero: checks, creating the bill once, recording the result."""
 
 import json
+import time
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -13,7 +15,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from app.integrations.xero.client import API_URL
+from app.integrations.xero.accounting import XeroAccounting
+from app.integrations.xero.client import API_URL, XeroClient
+from app.integrations.xero.token_store import TokenStore
 from app.models import (
     AttemptAction,
     AttemptOutcome,
@@ -24,6 +28,9 @@ from app.models import (
     Supplier,
     XeroConnection,
 )
+from app.schemas.invoices import PrecoroInvoice
+from app.services.bill_service import BillService
+from tests.helpers import FakeClock
 
 INVOICE_ID = 73015
 INVOICE_URL = "https://precoro.example/invoices/73015"
@@ -228,6 +235,44 @@ def test_bill_created_by_a_failed_send_is_found_and_updated_not_doubled(
 
     assert (body["action"], body["xero_invoice_id"]) == ("update", bill_id)
     assert _sent_body(save)["InvoiceID"] == bill_id
+
+
+def test_send_after_a_crash_finds_the_bill_and_updates_it(
+    app: FastAPI,
+    client: TestClient,
+    session: Session,
+    tokens: TokenStore,
+    clock: FakeClock,
+    invoice: dict[str, Any],
+    respx_mock: respx.MockRouter,
+) -> None:
+    class Crash(BaseException):
+        """Not an Exception, so the app can't record a failure, as if the process had died."""
+
+    def crash(_: httpx.Request) -> httpx.Response:
+        raise Crash
+
+    bill_id = str(uuid4())
+    search = respx_mock.get(INVOICES_URL).respond(json=NO_BILLS)
+    save = respx_mock.post(INVOICES_URL).mock(side_effect=crash)
+    xero = XeroClient(app.state.http, tokens, max_retries=0, max_retry_wait=0, sleep=time.sleep)
+    service = BillService(session, app.state.lock_engine, XeroAccounting(xero), clock)
+    with pytest.raises(Crash):
+        service.send(PrecoroInvoice.model_validate(invoice))
+    assert _integration(session).status is IntegrationStatus.PENDING
+
+    # Xero did create the bill before the crash.
+    search.respond(json={"Invoices": [_bill(bill_id)]})
+    save.mock(side_effect=None, return_value=_saved(bill_id))
+    clock.advance(timedelta(minutes=10))
+    body = client.post("/invoices/send", json=invoice).json()
+
+    assert (body["action"], body["xero_invoice_id"]) == ("update", bill_id)
+    assert _sent_body(save)["InvoiceID"] == bill_id
+    state = client.get(f"/invoices/{INVOICE_ID}/integration").json()
+    assert (state["status"], state["xero_invoice_id"]) == ("integrated", bill_id)
+    # The interrupted attempt stays pending: how it ended is unknown.
+    assert [a["outcome"] for a in state["attempts"]] == ["success", "pending"]
 
 
 def test_bill_voided_before_the_app_learned_its_id_is_not_created_again(
