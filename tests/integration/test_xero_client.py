@@ -146,7 +146,7 @@ def test_400_reports_xeros_own_messages(xero: XeroClient, respx_mock: respx.Mock
         "Message": "A validation exception occurred",
         "Elements": [
             {
-                "ValidationErrors": [{"Message": "Invoice not of valid status"}],
+                "ValidationErrors": [{"Message": "Invoice not of valid status for modification"}],
                 "LineItems": [{"ValidationErrors": [{"Message": "Account code is not valid"}]}],
             }
         ],
@@ -156,5 +156,8 @@ def test_400_reports_xeros_own_messages(xero: XeroClient, respx_mock: respx.Mock
     with pytest.raises(XeroRejectedError) as error:
         _post(xero)
 
-    assert error.value.messages == ["Invoice not of valid status", "Account code is not valid"]
+    assert error.value.messages == [
+        "Invoice not of valid status for modification",
+        "Account code is not valid",
+    ]
     assert error.value.response_body == body

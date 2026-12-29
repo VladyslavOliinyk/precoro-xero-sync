@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -13,11 +14,15 @@ from fastapi.testclient import TestClient
 from app.integrations.xero.client import API_URL
 from tests.helpers import FakeClock
 
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 INVOICES_URL = f"{API_URL}/Invoices"
 STATUS_URL = "/invoices/73015/integration"
 BILL_ID = str(uuid4())
 BILL_URL = f"{INVOICES_URL}/{BILL_ID}"
-REFUSAL = {"Elements": [{"ValidationErrors": [{"Message": "Not of valid status"}]}]}
+# Xero's real answer to updating a voided bill, shortened. Note its "AUTHORISED": Xero repeats
+# the status we sent, so the bill's real one has to be read separately.
+REFUSAL = json.loads((FIXTURES / "xero_voided_bill_refusal.json").read_text("utf-8"))
+REFUSAL_MESSAGE = "Invoice not of valid status for modification"
 
 
 def _bill(**fields: Any) -> dict[str, Any]:
@@ -79,7 +84,7 @@ def test_failed_update_keeps_the_bill_and_the_next_send_updates_it(
     history = [(a["action"], a["outcome"], a["messages"]) for a in state["attempts"]]
     assert history == [  # newest first
         ("update", "success", []),
-        ("update", "failed", ["Not of valid status"]),
+        ("update", "failed", [REFUSAL_MESSAGE]),
         ("create", "success", []),
     ]
 
@@ -108,7 +113,7 @@ def test_refused_update_of_a_voided_or_paid_bill_explains_why(
     assert response.status_code == 422
     ours, xeros = response.json()["error"]["details"]
     assert reason in ours
-    assert xeros == "Not of valid status"
+    assert xeros == REFUSAL_MESSAGE
     assert save.call_count == 2  # the first send and the refused update, no new bill
     state = client.get(STATUS_URL).json()
     assert (state["status"], state["xero_invoice_id"]) == ("failed", BILL_ID)
@@ -126,7 +131,7 @@ def test_refusal_is_reported_even_if_the_bill_cannot_be_read(
 
     response = client.post("/invoices/send", json=invoice)
 
-    assert response.json()["error"]["details"] == ["Not of valid status"]
+    assert response.json()["error"]["details"] == [REFUSAL_MESSAGE]
 
 
 def test_invoice_never_sent_is_not_integrated(client: TestClient) -> None:

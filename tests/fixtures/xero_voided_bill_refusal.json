@@ -1,0 +1,45 @@
+{
+  "ErrorNumber": 10,
+  "Type": "ValidationException",
+  "Message": "A validation exception occurred",
+  "Elements": [
+    {
+      "Type": "ACCPAY",
+      "InvoiceID": "bf5ca3f5-9aac-46cd-949e-0e4ea2aa8de3",
+      "InvoiceNumber": "PD-88213",
+      "Status": "AUTHORISED",
+      "Total": 1337.5,
+      "HasErrors": true,
+      "ValidationErrors": [
+        {
+          "Message": "Invoice not of valid status for modification"
+        }
+      ],
+      "Contact": {
+        "ContactID": "a6e00e18-ade7-4fbf-8b4f-3a5c2c983bbb",
+        "HasValidationErrors": false,
+        "ValidationErrors": []
+      },
+      "LineItems": [
+        {
+          "Description": "Ergonomic office chair\nModel K2, black",
+          "AccountID": "7ff6ccdb-7c26-4fbd-97cf-3f6f48f00eb6",
+          "LineAmount": 999.5,
+          "ValidationErrors": []
+        },
+        {
+          "Description": "Printer paper A4\nBox of 5 reams",
+          "AccountID": "760e5d35-37e1-4bb8-b293-8bfa2cd5085f",
+          "LineAmount": 258.0,
+          "ValidationErrors": []
+        },
+        {
+          "Description": "Delivery and assembly",
+          "AccountID": "7ff6ccdb-7c26-4fbd-97cf-3f6f48f00eb6",
+          "LineAmount": 80.0,
+          "ValidationErrors": []
+        }
+      ]
+    }
+  ]
+}
