@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.clock import Clock
 from app.errors import NotConnectedError, RefreshTokenRejectedError
 from app.integrations.xero.oauth import XeroOAuthClient
+from app.integrations.xero.schemas import TokenResponse
 from app.models import ConnectionStatus, XeroConnection
 from app.repositories.connection_repository import ConnectionRepository
 from app.security import TokenCipher
@@ -71,10 +72,11 @@ class TokenStore:
             connection = ConnectionRepository(session).get_for_update()
             access = self._usable_access(connection)
             if access and access.token != rejected_token:
-                return access
+                return access  # another request has refreshed it while this one waited
             # Can't happen after _usable_access (a CHECK guarantees the tokens); for mypy.
             if connection is None or connection.refresh_token_enc is None:
                 raise NotConnectedError()
+            # Taken before the call, so the token is never believed to live longer than it does.
             requested_at = self._clock.now()
             try:
                 tokens = self._oauth.refresh(self._cipher.decrypt(connection.refresh_token_enc))
@@ -82,15 +84,19 @@ class TokenStore:
                 connection.disconnect()
                 session.commit()
                 raise NotConnectedError() from exc
-            # Xero replaces the refresh token on every refresh, so both are saved together.
-            token = tokens.access_token.get_secret_value()
-            connection.access_token_enc = self._cipher.encrypt(token)
-            connection.refresh_token_enc = self._cipher.encrypt(
-                tokens.refresh_token.get_secret_value()
+            self._set_tokens(connection, tokens, requested_at)
+            session.commit()  # also releases the lock: the waiting requests see the new token
+            return XeroAccess(
+                tenant_id=connection.tenant_id, token=tokens.access_token.get_secret_value()
             )
-            connection.access_expires_at = requested_at + timedelta(seconds=tokens.expires_in)
-            session.commit()
-            return XeroAccess(tenant_id=connection.tenant_id, token=token)
+
+    def _set_tokens(
+        self, connection: XeroConnection, tokens: TokenResponse, requested_at: datetime
+    ) -> None:
+        """Both tokens at once: Xero replaces the refresh token on every refresh."""
+        connection.access_token_enc = self._cipher.encrypt(tokens.access_token.get_secret_value())
+        connection.refresh_token_enc = self._cipher.encrypt(tokens.refresh_token.get_secret_value())
+        connection.access_expires_at = requested_at + timedelta(seconds=tokens.expires_in)
 
     def _usable_access(self, connection: XeroConnection | None) -> XeroAccess | None:
         """The stored token, or None if it is about to expire; raises NotConnectedError."""
